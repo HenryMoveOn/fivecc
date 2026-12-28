@@ -237,50 +237,32 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 return a.center.x < b.center.x ? NSOrderedAscending : NSOrderedDescending;
             }];
             if (anchors.count > 4) [anchors removeObjectsInRange:NSMakeRange(4, anchors.count - 4)];
-            CGRect centeringArea = CC5VisibleRectInView(view);
-            if (anchors.count == 4 && !CGRectIsEmpty(centeringArea)) {
-                CGFloat minX = CGFLOAT_MAX, maxX = -CGFLOAT_MAX;
-                CGFloat minY = CGFLOAT_MAX, maxY = -CGFLOAT_MAX;
-                for (UIView *child in anchors) {
-                    CGRect frame = child.frame;
-                    minX = MIN(minX, CGRectGetMinX(frame)); maxX = MAX(maxX, CGRectGetMaxX(frame));
-                    minY = MIN(minY, CGRectGetMinY(frame)); maxY = MAX(maxY, CGRectGetMaxY(frame));
+            // The captured collapsed 2x2 state uses these four scroll-local centers.
+            // Keep this branch strictly to the collapsed four-button grid; expanded layouts
+            // (including the six-button rows) retain the system's coordinates.
+            UIResponder *responder = view;
+            BOOL expanded = YES;
+            for (NSUInteger level = 0; responder && level < 16; level++, responder = responder.nextResponder) {
+                if ([responder isKindOfClass:objc_getClass("CCUIConnectivityModuleViewController")]) {
+                    SEL expandedSEL = NSSelectorFromString(@"isExpanded");
+                    if ([responder respondsToSelector:expandedSEL])
+                        expanded = ((BOOL (*)(id, SEL))objc_msgSend)(responder, expandedSEL);
+                    break;
                 }
-                CGFloat dx = CGRectGetMidX(centeringArea) - (minX + maxX) * 0.5;
-                CGFloat dy = CGRectGetMidY(centeringArea) - (minY + maxY) * 0.5;
+            }
+            if (anchors.count == 4 && !expanded) {
                 objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                for (UIView *child in buttons) {
-                    CGPoint center = child.center;
-                    child.center = CGPointMake(center.x + dx, center.y + dy);
+                for (NSUInteger i = 0; i < 4; i++) {
+                    UIView *child = anchors[i];
+                    CGRect frame = child.frame;
+                    CGFloat x = (i & 1) ? 77.0 : 17.0;
+                    CGFloat y = (i & 2) ? 77.0 : 17.0;
+                    child.center = CGPointMake(x + CGRectGetWidth(frame) * 0.5,
+                                               y + CGRectGetHeight(frame) * 0.5);
                 }
                 objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             CC5LogNetworkSnapshot(view, buttons, "after-center");
-            // 仅复核中心确有变化时安排一次，避免稳定布局下无限自调度。
-            if (buttons.count == 4) {
-                BOOL needsCentering = NO;
-                NSMutableArray<UIView *> *visible = [NSMutableArray array];
-                for (UIView *child in buttons) {
-                    CGPoint center = child.center;
-                    if (center.x >= CGRectGetMinX(view.bounds) && center.x <= CGRectGetMaxX(view.bounds) &&
-                        center.y >= CGRectGetMinY(view.bounds) && center.y <= CGRectGetMaxY(view.bounds)) {
-                        [visible addObject:child];
-                    }
-                }
-                if (visible.count == 4) {
-                    CGFloat minX = CGFLOAT_MAX, maxX = -CGFLOAT_MAX;
-                    CGFloat minY = CGFLOAT_MAX, maxY = -CGFLOAT_MAX;
-                    for (UIView *child in visible) {
-                        minX = MIN(minX, CGRectGetMinX(child.frame));
-                        maxX = MAX(maxX, CGRectGetMaxX(child.frame));
-                        minY = MIN(minY, CGRectGetMinY(child.frame));
-                        maxY = MAX(maxY, CGRectGetMaxY(child.frame));
-                    }
-                    needsCentering = fabs(CGRectGetMidX(view.bounds) - (minX + maxX) * 0.5) > 0.5 ||
-                                          fabs(CGRectGetMidY(view.bounds) - (minY + maxY) * 0.5) > 0.5;
-                }
-                if (needsCentering) for (UIView *child in buttons) CC5ScheduleParentCentering(child);
-            }
         }
     }
     for (UIView *child in view.subviews) CC5CenterNetworkSubviews(child, depth + 1);
@@ -326,7 +308,7 @@ static void CC5ConnectivityLayoutHook(id self, SEL cmd) {
         BOOL insetChanged = !UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, inset);
         if (insetChanged) scroll.contentInset = inset;
         CC5ScheduleSnapshotFollowup(scroll);
-        if (!expanded && buttons.count == 4 && insetChanged) {
+        if (!expanded && buttons.count == 4) {
             __weak UIScrollView *weakScroll = scroll;
             dispatch_async(dispatch_get_main_queue(), ^{
                 UIScrollView *target = weakScroll;
