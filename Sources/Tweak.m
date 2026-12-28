@@ -63,6 +63,7 @@ static char CC5CenteringScheduledKey;
 static char CC5ApplyingCenteringKey;
 static char CC5SnapshotSamplesKey;
 static char CC5SnapshotFollowupKey;
+static char CC5CollapsedStateKey;
 static void CC5ScheduleParentCentering(UIView *button);
 static BOOL CC5HasActiveAncestorAnimation(UIView *view);
 
@@ -205,7 +206,10 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
     if (depth > 30) return;
     UIResponder *responder = view;
     BOOL expanded = YES;
-    for (NSUInteger level = 0; responder && level < 16; level++, responder = responder.nextResponder) {
+    NSNumber *collapsedState = objc_getAssociatedObject(view, &CC5CollapsedStateKey);
+    if (collapsedState) {
+        expanded = !collapsedState.boolValue;
+    } else for (NSUInteger level = 0; responder && level < 16; level++, responder = responder.nextResponder) {
         if ([responder isKindOfClass:objc_getClass("CCUIConnectivityModuleViewController")]) {
             SEL expandedSEL = NSSelectorFromString(@"isExpanded");
             if ([responder respondsToSelector:expandedSEL])
@@ -330,6 +334,7 @@ static void CC5ConnectivityLayoutHook(id self, SEL cmd) {
         UIEdgeInsets inset = expanded ? UIEdgeInsetsZero : UIEdgeInsetsMake(-4.0, -9.0, 0.0, 0.0);
         BOOL insetChanged = !UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, inset);
         if (insetChanged) scroll.contentInset = inset;
+        objc_setAssociatedObject(scroll, &CC5CollapsedStateKey, @(!expanded), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CC5ScheduleSnapshotFollowup(scroll);
         if (!expanded) {
             __weak UIScrollView *weakScroll = scroll;
