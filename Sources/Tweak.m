@@ -98,11 +98,9 @@ static void CC5TraceNetwork(UIView *view, NSUInteger depth, BOOL inNetwork, NSUI
 }
 
 static char CC5OriginalSubviewTransformKey;
-static char CC5NaturalCenterKey;
 static char CC5CenteringScheduledKey;
 static char CC5ApplyingCenteringKey;
 static void CC5ScheduleParentCentering(UIView *button);
-static void CC5ScheduleSettledCentering(id controller);
 static void CC5WriteNetworkSnapshot(UIView *container, NSArray<UIView *> *buttons, const char *phase) {
     const char *path = "/private/var/tmp/cc5-network-hierarchy.txt";
     FILE *file = fopen(path, "a");
@@ -195,36 +193,28 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 CGAffineTransform scaled = CGAffineTransformScale(saved.CGAffineTransformValue, 0.8, 0.8);
                 if (!CGAffineTransformEqualToTransform(child.transform, scaled)) child.transform = scaled;
             }
-            // 2. 将系统最近一次布局中心作为自然锚点；补偿只由当前几何计算，不累加旧结果。
+            // 2. 保持系统布局给出的按钮中心，不再二次压缩按钮间距。
+            //    80% 只作用于按钮自身；contentInset 由模块展开状态钩子处理。
             NSMutableArray<UIView *> *anchors = [NSMutableArray arrayWithArray:buttons];
             [anchors sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
-                NSValue *av = objc_getAssociatedObject(a, &CC5NaturalCenterKey);
-                NSValue *bv = objc_getAssociatedObject(b, &CC5NaturalCenterKey);
-                CGPoint ac = av ? av.CGPointValue : a.center;
-                CGPoint bc = bv ? bv.CGPointValue : b.center;
-                if (fabs(ac.y - bc.y) > 1.0) return ac.y < bc.y ? NSOrderedAscending : NSOrderedDescending;
-                return ac.x < bc.x ? NSOrderedAscending : NSOrderedDescending;
+                if (fabs(a.center.y - b.center.y) > 1.0) return a.center.y < b.center.y ? NSOrderedAscending : NSOrderedDescending;
+                return a.center.x < b.center.x ? NSOrderedAscending : NSOrderedDescending;
             }];
             if (anchors.count > 4) [anchors removeObjectsInRange:NSMakeRange(4, anchors.count - 4)];
             if (anchors.count == 4) {
                 CGFloat minX = CGFLOAT_MAX, maxX = -CGFLOAT_MAX;
                 CGFloat minY = CGFLOAT_MAX, maxY = -CGFLOAT_MAX;
                 for (UIView *child in anchors) {
-                    NSValue *saved = objc_getAssociatedObject(child, &CC5NaturalCenterKey);
-                    CGPoint center = saved ? saved.CGPointValue : child.center;
-                    CGRect frame = (CGRect){CGPointZero, child.bounds.size};
-                    frame = CGRectApplyAffineTransform(frame, child.transform);
-                    minX = MIN(minX, center.x - frame.size.width * 0.5); maxX = MAX(maxX, center.x + frame.size.width * 0.5);
-                    minY = MIN(minY, center.y - frame.size.height * 0.5); maxY = MAX(maxY, center.y + frame.size.height * 0.5);
+                    CGRect frame = child.frame;
+                    minX = MIN(minX, CGRectGetMinX(frame)); maxX = MAX(maxX, CGRectGetMaxX(frame));
+                    minY = MIN(minY, CGRectGetMinY(frame)); maxY = MAX(maxY, CGRectGetMaxY(frame));
                 }
                 CGFloat dx = CGRectGetMidX(view.bounds) - (minX + maxX) * 0.5;
                 CGFloat dy = CGRectGetMidY(view.bounds) - (minY + maxY) * 0.5;
                 objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 for (UIView *child in buttons) {
-                    NSValue *saved = objc_getAssociatedObject(child, &CC5NaturalCenterKey);
-                    CGPoint natural = saved ? saved.CGPointValue : child.center;
-                    CGPoint target = CGPointMake(natural.x + dx, natural.y + dy);
-                    if (!CGPointEqualToPoint(child.center, target)) child.center = target;
+                    CGPoint center = child.center;
+                    child.center = CGPointMake(center.x + dx, center.y + dy);
                 }
                 objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
@@ -306,30 +296,16 @@ static void CC5ConnectivityLayoutHook(id self, SEL cmd) {
     CC5OriginalConnectivityLayout(self, cmd);
     UIView *root = [self viewIfLoaded];
     if (!root) return;
-    CC5ScheduleSettledCentering(self);
+    BOOL expanded = NO;
+    SEL expandedSEL = NSSelectorFromString(@"isExpanded");
+    if ([self respondsToSelector:expandedSEL]) {
+        BOOL (*sendBool)(id, SEL) = (BOOL (*)(id, SEL))objc_msgSend;
+        expanded = sendBool(self, expandedSEL);
+    }
     for (UIView *child in root.subviews) {
         if (![child isKindOfClass:UIScrollView.class]) continue;
         UIScrollView *scroll = (UIScrollView *)child;
-        // 不以展开状态猜 inset：按当前可视 2×2 按钮边界计算居中所需的滚动区域补偿。
-        NSMutableArray<UIView *> *buttons = [NSMutableArray array];
-        Class labeledButtonClass = objc_getClass("CCUILabeledRoundButton");
-        for (UIView *item in scroll.subviews) if (labeledButtonClass && [item isKindOfClass:labeledButtonClass]) {
-            NSValue *saved = objc_getAssociatedObject(item, &CC5NaturalCenterKey);
-            CGPoint center = saved ? saved.CGPointValue : item.center;
-            if (center.x >= 0 && center.x <= scroll.bounds.size.width && center.y >= 0 && center.y <= scroll.bounds.size.height) [buttons addObject:item];
-        }
-        if (buttons.count != 4) continue;
-        CGFloat minX = CGFLOAT_MAX, maxX = -CGFLOAT_MAX, minY = CGFLOAT_MAX, maxY = -CGFLOAT_MAX;
-        for (UIView *item in buttons) {
-            NSValue *saved = objc_getAssociatedObject(item, &CC5NaturalCenterKey);
-            CGPoint center = saved ? saved.CGPointValue : item.center;
-            CGRect box = CGRectApplyAffineTransform((CGRect){CGPointZero, item.bounds.size}, item.transform);
-            minX = MIN(minX, center.x - box.size.width * 0.5); maxX = MAX(maxX, center.x + box.size.width * 0.5);
-            minY = MIN(minY, center.y - box.size.height * 0.5); maxY = MAX(maxY, center.y + box.size.height * 0.5);
-        }
-        CGFloat dx = CGRectGetMidX(scroll.bounds) - (minX + maxX) * 0.5;
-        CGFloat dy = CGRectGetMidY(scroll.bounds) - (minY + maxY) * 0.5;
-        UIEdgeInsets inset = UIEdgeInsetsMake(dy, dx, -dy, -dx);
+        UIEdgeInsets inset = expanded ? UIEdgeInsetsZero : UIEdgeInsetsMake(-4.0, -9.0, 0.0, 0.0);
         if (!UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, inset)) scroll.contentInset = inset;
     }
 }
@@ -351,8 +327,14 @@ static void CC5ButtonSetCenterHook(id self, SEL cmd, CGPoint center) {
     if (parent && !objc_getAssociatedObject(parent, &CC5ApplyingCenteringKey)) {
         Class labeledButtonClass = objc_getClass("CCUILabeledRoundButton");
         if (labeledButtonClass && [button isKindOfClass:labeledButtonClass]) {
-            objc_setAssociatedObject(button, &CC5NaturalCenterKey, [NSValue valueWithCGPoint:center], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            CC5ScheduleParentCentering(button);
+            NSMutableArray<UIView *> *siblings = [NSMutableArray array];
+            for (UIView *child in parent.subviews) if ([child isKindOfClass:labeledButtonClass]) [siblings addObject:child];
+            static CFTimeInterval lastCapture;
+            CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            if (siblings.count >= 4 && now - lastCapture > 0.08) {
+                lastCapture = now;
+                CC5WriteNetworkSnapshot(parent, siblings, "system-setCenter");
+            }
         }
     }
 }
