@@ -319,7 +319,7 @@ static void CC5ConnectivityLayoutHook(id self, SEL cmd) {
         Class labeledButtonClass = objc_getClass("CCUILabeledRoundButton");
         if (labeledButtonClass) for (UIView *item in scroll.subviews) if ([item isKindOfClass:labeledButtonClass]) [buttons addObject:item];
         CC5LogNetworkSnapshot(scroll, buttons, "connectivity-viewWillLayoutSubviews");
-        UIEdgeInsets inset = UIEdgeInsetsZero;
+        UIEdgeInsets inset = expanded ? UIEdgeInsetsZero : UIEdgeInsetsMake(-4.0, -9.0, 0.0, 0.0);
         BOOL insetChanged = !UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, inset);
         if (insetChanged) scroll.contentInset = inset;
         objc_setAssociatedObject(scroll, &CC5CollapsedStateKey, @(!expanded), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
