@@ -203,7 +203,17 @@ static BOOL CC5HasActiveAncestorAnimation(UIView *view) {
 
 static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
     if (depth > 30) return;
-    if (CC5HasActiveAncestorAnimation(view)) return;
+    UIResponder *responder = view;
+    BOOL expanded = YES;
+    for (NSUInteger level = 0; responder && level < 16; level++, responder = responder.nextResponder) {
+        if ([responder isKindOfClass:objc_getClass("CCUIConnectivityModuleViewController")]) {
+            SEL expandedSEL = NSSelectorFromString(@"isExpanded");
+            if ([responder respondsToSelector:expandedSEL])
+                expanded = ((BOOL (*)(id, SEL))objc_msgSend)(responder, expandedSEL);
+            break;
+        }
+    }
+    if (CC5HasActiveAncestorAnimation(view) && expanded) return;
     Class labeledButtonClass = objc_getClass("CCUILabeledRoundButton");
     if (labeledButtonClass) {
         NSMutableArray<UIView *> *buttons = [NSMutableArray array];
