@@ -106,7 +106,7 @@
     "version": "0.0.1",
     "description": "控制中心五列布局，模块缩放为 80%。",
     "icon": "https://owngoal-dev.github.io/Apelin/icons/wiki.qaq.apelin.dev.tweak.png",
-    "author": "Apelin User",
+    "author": "qweasdhxy",
     "section": "Tweaks",
     "depends": [
       "mobilesubstrate"

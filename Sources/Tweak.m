@@ -4,6 +4,7 @@
 #import <os/log.h>
 #import <substrate.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <math.h>
 #import <stdio.h>
 #import <string.h>
@@ -192,8 +193,8 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 CGAffineTransform scaled = CGAffineTransformScale(saved.CGAffineTransformValue, 0.8, 0.8);
                 if (!CGAffineTransformEqualToTransform(child.transform, scaled)) child.transform = scaled;
             }
-            // 2. 始终以最上方两行的四个按钮作为收起态锚点，不依赖容器裁剪或
-            //    contentOffset 推断展开状态；系统重排后依旧将这组锚点居中。
+            // 2. 保持系统布局给出的按钮中心，不再二次压缩按钮间距。
+            //    80% 只作用于按钮自身；contentInset 由模块展开状态钩子处理。
             NSMutableArray<UIView *> *anchors = [NSMutableArray arrayWithArray:buttons];
             [anchors sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
                 if (fabs(a.center.y - b.center.y) > 1.0) return a.center.y < b.center.y ? NSOrderedAscending : NSOrderedDescending;
@@ -205,30 +206,19 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 CGFloat minY = CGFLOAT_MAX, maxY = -CGFLOAT_MAX;
                 for (UIView *child in anchors) {
                     CGRect frame = child.frame;
-                    minX = MIN(minX, CGRectGetMinX(frame));
-                    maxX = MAX(maxX, CGRectGetMaxX(frame));
-                    minY = MIN(minY, CGRectGetMinY(frame));
-                    maxY = MAX(maxY, CGRectGetMaxY(frame));
+                    minX = MIN(minX, CGRectGetMinX(frame)); maxX = MAX(maxX, CGRectGetMaxX(frame));
+                    minY = MIN(minY, CGRectGetMinY(frame)); maxY = MAX(maxY, CGRectGetMaxY(frame));
                 }
-                CGFloat boxCenterX = (minX + maxX) * 0.5;
-                CGFloat boxCenterY = (minY + maxY) * 0.5;
-                CGFloat dx = CGRectGetMidX(view.bounds) - boxCenterX;
-                CGFloat dy = CGRectGetMidY(view.bounds) - boxCenterY;
-                CC5WriteNetworkSnapshot(view, buttons, "before-center");
-                if (isfinite(dx) && isfinite(dy) && (fabs(dx) > 0.5 || fabs(dy) > 0.5)) {
-                    objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    for (UIView *child in buttons) {
-                        CGPoint center = child.center;
-                        center.x += dx;
-                        center.y += dy;
-                        child.center = center;
-                    }
-                    objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                CGFloat dx = CGRectGetMidX(view.bounds) - (minX + maxX) * 0.5;
+                CGFloat dy = CGRectGetMidY(view.bounds) - (minY + maxY) * 0.5;
+                objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                for (UIView *child in buttons) {
+                    CGPoint center = child.center;
+                    child.center = CGPointMake(center.x + dx, center.y + dy);
                 }
-                CC5WriteNetworkSnapshot(view, buttons, "after-center");
-                os_log(TweakLog(), "CC5_NETWORK anchored container=%{public}@ anchors=4 dx=%.1f dy=%.1f scale=0.8",
-                       NSStringFromClass(view.class), dx, dy);
+                objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
+            CC5WriteNetworkSnapshot(view, buttons, "after-center");
             // 仅复核中心确有变化时安排一次，避免稳定布局下无限自调度。
             if (buttons.count == 4) {
                 BOOL needsCentering = NO;
@@ -299,6 +289,25 @@ static CGFloat (*CC5OriginalItemSpacing)(id, SEL);
 static CGFloat CC5ItemSpacingHook(id self, SEL cmd) {
     CGFloat value = CC5OriginalItemSpacing(self, cmd);
     return value * 0.8;
+}
+
+static void (*CC5OriginalConnectivityLayout)(id, SEL);
+static void CC5ConnectivityLayoutHook(id self, SEL cmd) {
+    CC5OriginalConnectivityLayout(self, cmd);
+    UIView *root = [self viewIfLoaded];
+    if (!root) return;
+    BOOL expanded = NO;
+    SEL expandedSEL = NSSelectorFromString(@"isExpanded");
+    if ([self respondsToSelector:expandedSEL]) {
+        BOOL (*sendBool)(id, SEL) = (BOOL (*)(id, SEL))objc_msgSend;
+        expanded = sendBool(self, expandedSEL);
+    }
+    for (UIView *child in root.subviews) {
+        if (![child isKindOfClass:UIScrollView.class]) continue;
+        UIScrollView *scroll = (UIScrollView *)child;
+        UIEdgeInsets inset = expanded ? UIEdgeInsetsZero : UIEdgeInsetsMake(-4.0, -9.0, 0.0, 0.0);
+        if (!UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, inset)) scroll.contentInset = inset;
+    }
 }
 
 static void CC5InstallLayoutDiagnostics(void);
@@ -398,6 +407,12 @@ static void CC5InstallLayoutDiagnostics(void) {
             MSHookMessageEx(options, spacing, (IMP)CC5ItemSpacingHook, (IMP *)&CC5OriginalItemSpacing);
             os_log(TweakLog(), "CC5_DIAG itemSpacingHook=yes");
         }
+    }
+    Class connectivity = objc_getClass("CCUIConnectivityModuleViewController");
+    SEL connectivityLayout = @selector(viewWillLayoutSubviews);
+    if (connectivity && class_getInstanceMethod(connectivity, connectivityLayout) && !CC5OriginalConnectivityLayout) {
+        MSHookMessageEx(connectivity, connectivityLayout, (IMP)CC5ConnectivityLayoutHook, (IMP *)&CC5OriginalConnectivityLayout);
+        os_log(TweakLog(), "CC5_DIAG connectivityLayoutHook=yes");
     }
     Class modular = objc_getClass("CCUIModularControlCenterOverlayViewController");
     if (modular) {
