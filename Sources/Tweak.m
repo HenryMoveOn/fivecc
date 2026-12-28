@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 #import <os/log.h>
 #import <substrate.h>
+#import <objc/runtime.h>
 
 static os_log_t TweakLog(void) {
     static os_log_t log;
@@ -91,39 +92,43 @@ static void CC5TraceNetwork(UIView *view, NSUInteger depth, BOOL inNetwork, NSUI
     for (NSUInteger index = 0; index < childCount; index++) CC5TraceNetwork(view.subviews[index], depth + 1, network, budget);
 }
 
-static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth, BOOL inNetwork) {
+static char CC5OriginalSubviewTransformKey;
+
+// 网络模块的按钮（CCUILabeledRoundButton）的直接父视图是一个普通 UIScrollView，常驻 6 个
+// 按钮（第三行裁剪在可视区外），类名不含 Connectivity/Network 等字样；按容器内按钮数量与
+// 一致尺寸识别，逐个围绕自身中心缩放到 80%（位置不变，即在各自格子内居中）。
+static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
     if (depth > 30) return;
-    NSString *name = NSStringFromClass(view.class);
-    BOOL network = inNetwork || [name containsString:@"Connectivity"] || [name containsString:@"Network"] || [name containsString:@"Wifi"] || [name containsString:@"WiFi"] || [name containsString:@"Airplane"] || [name containsString:@"Bluetooth"];
-    if (network) {
-        NSArray<UIView *> *children = view.subviews;
-        if (children.count == 4) {
-            CGRect first = children.firstObject.frame;
-            CGFloat left = first.origin.x;
-            CGFloat right = first.origin.x + first.size.width;
-            CGFloat top = first.origin.y;
-            CGFloat bottom = first.origin.y + first.size.height;
-            for (UIView *child in children) {
-                CGRect frame = child.frame;
-                left = MIN(left, frame.origin.x);
-                right = MAX(right, frame.origin.x + frame.size.width);
-                top = MIN(top, frame.origin.y);
-                bottom = MAX(bottom, frame.origin.y + frame.size.height);
-            }
-            CGFloat dx = view.bounds.size.width * 0.5 - (left + right) * 0.5;
-            CGFloat dy = view.bounds.size.height * 0.5 - (top + bottom) * 0.5;
-            if (isfinite(dx) && isfinite(dy) && (fabs(dx) > 0.5 || fabs(dy) > 0.5)) {
-                for (UIView *child in children) {
-                    CGRect frame = child.frame;
-                    frame.origin.x += dx;
-                    frame.origin.y += dy;
-                    child.frame = frame;
+    Class labeledButtonClass = objc_getClass("CCUILabeledRoundButton");
+    if (labeledButtonClass) {
+        NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+        CGFloat minWidth = CGFLOAT_MAX, maxWidth = 0.0;
+        CGFloat minHeight = CGFLOAT_MAX, maxHeight = 0.0;
+        for (UIView *child in view.subviews) {
+            if (![child isKindOfClass:labeledButtonClass]) continue;
+            CGFloat width = child.bounds.size.width, height = child.bounds.size.height;
+            if (width <= 0.0 || height <= 0.0) continue;
+            minWidth = MIN(minWidth, width);
+            maxWidth = MAX(maxWidth, width);
+            minHeight = MIN(minHeight, height);
+            maxHeight = MAX(maxHeight, height);
+            [buttons addObject:child];
+        }
+        BOOL uniform = buttons.count >= 4 && minWidth > 0.0 && maxWidth / minWidth < 1.25 && maxHeight / minHeight < 1.25;
+        if (uniform && view.bounds.size.width > 0.0 && view.bounds.size.height > 0.0) {
+            for (UIView *child in buttons) {
+                NSValue *saved = objc_getAssociatedObject(child, &CC5OriginalSubviewTransformKey);
+                if (!saved) {
+                    saved = [NSValue valueWithCGAffineTransform:child.transform];
+                    objc_setAssociatedObject(child, &CC5OriginalSubviewTransformKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
-                os_log(TweakLog(), "CC5_NETWORK centered four children in %{public}@ by %.1f,%.1f", name, dx, dy);
+                CGAffineTransform scaled = CGAffineTransformScale(saved.CGAffineTransformValue, 0.8, 0.8);
+                if (!CGAffineTransformEqualToTransform(child.transform, scaled)) child.transform = scaled;
             }
+            os_log(TweakLog(), "CC5_NETWORK scaled container=%{public}@ buttons=%lu scale=0.8", NSStringFromClass(view.class), (unsigned long)buttons.count);
         }
     }
-    for (UIView *child in view.subviews) CC5CenterNetworkSubviews(child, depth + 1, network);
+    for (UIView *child in view.subviews) CC5CenterNetworkSubviews(child, depth + 1);
 }
 
 static id (*CC5OriginalProviderInitRules)(id, SEL, id);
@@ -182,7 +187,7 @@ static void CC5UpdateModulesHook(id self, SEL cmd) {
     os_log(TweakLog(), "CC5_HIT updateModules class=%{public}s", object_getClassName(self));
     CC5OriginalUpdateModules(self, cmd);
     UIView *root = [self viewIfLoaded];
-    if (root) CC5CenterNetworkSubviews(root, 0, NO);
+    if (root) CC5CenterNetworkSubviews(root, 0);
 }
 
 static void (*CC5OriginalCollectionLayout)(id, SEL);
@@ -200,7 +205,7 @@ static void CC5CollectionLayoutHook(id self, SEL cmd) {
             os_log(TweakLog(), "CC5_VIEWTRACE controller=%{public}s root=%{public}@", object_getClassName(self), NSStringFromClass(root.class));
             CC5TraceNetwork(root, 0, NO, &budget);
         }
-        CC5CenterNetworkSubviews(root, 0, NO);
+        CC5CenterNetworkSubviews(root, 0);
     }
 }
 

@@ -56,7 +56,8 @@
       "objcARC": true,
       "frameworks": [
         "Foundation",
-        "UIKit"
+        "UIKit",
+        "CoreGraphics"
       ],
       "libraries": [
         "substrate"
