@@ -250,18 +250,6 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 if (fabs(a.center.y - b.center.y) > 1.0) return a.center.y < b.center.y ? NSOrderedAscending : NSOrderedDescending;
                 return a.center.x < b.center.x ? NSOrderedAscending : NSOrderedDescending;
             }];
-            // The captured collapsed 2x2 state uses these four scroll-local frame origins.
-            // Expanded layouts retain the system's coordinates.
-            UIResponder *responder = view;
-            BOOL expanded = YES;
-            for (NSUInteger level = 0; responder && level < 16; level++, responder = responder.nextResponder) {
-                if ([responder isKindOfClass:objc_getClass("CCUIConnectivityModuleViewController")]) {
-                    SEL expandedSEL = NSSelectorFromString(@"isExpanded");
-                    if ([responder respondsToSelector:expandedSEL])
-                        expanded = ((BOOL (*)(id, SEL))objc_msgSend)(responder, expandedSEL);
-                    break;
-                }
-            }
             if (!expanded) {
                 NSMutableArray<UIView *> *visibleButtons = [NSMutableArray array];
                 for (UIView *child in buttons) {
