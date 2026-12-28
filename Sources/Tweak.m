@@ -96,7 +96,7 @@ static char CC5OriginalSubviewTransformKey;
 
 // 网络模块的按钮（CCUILabeledRoundButton）的直接父视图是一个普通 UIScrollView，常驻 6 个
 // 按钮（第三行裁剪在可视区外），类名不含 Connectivity/Network 等字样；按容器内按钮数量与
-// 一致尺寸识别，逐个围绕自身中心缩放到 80%（位置不变，即在各自格子内居中）。
+// 一致尺寸识别，逐个围绕自身中心缩放到 80%，再按可见按钮（2×2）的包围盒整体平移到容器中心。
 static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
     if (depth > 30) return;
     Class labeledButtonClass = objc_getClass("CCUILabeledRoundButton");
@@ -116,16 +116,39 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
         }
         BOOL uniform = buttons.count >= 4 && minWidth > 0.0 && maxWidth / minWidth < 1.25 && maxHeight / minHeight < 1.25;
         if (uniform && view.bounds.size.width > 0.0 && view.bounds.size.height > 0.0) {
+            // 可见按钮（中心落在容器可视区内的，即 2×2 四个主按钮）的包围盒中心。
+            CGFloat minX = CGFLOAT_MAX, maxX = -CGFLOAT_MAX;
+            CGFloat minY = CGFLOAT_MAX, maxY = -CGFLOAT_MAX;
+            NSUInteger visible = 0;
+            for (UIView *child in buttons) {
+                CGPoint center = child.center;
+                if (CGRectContainsPoint(view.bounds, center)) {
+                    minX = MIN(minX, center.x);
+                    maxX = MAX(maxX, center.x);
+                    minY = MIN(minY, center.y);
+                    maxY = MAX(maxY, center.y);
+                    visible++;
+                }
+            }
+            CGFloat dx = 0.0, dy = 0.0;
+            if (visible >= 4) {
+                dx = CGRectGetMidX(view.bounds) - (minX + maxX) * 0.5;
+                dy = CGRectGetMidY(view.bounds) - (minY + maxY) * 0.5;
+            }
             for (UIView *child in buttons) {
                 NSValue *saved = objc_getAssociatedObject(child, &CC5OriginalSubviewTransformKey);
                 if (!saved) {
                     saved = [NSValue valueWithCGAffineTransform:child.transform];
                     objc_setAssociatedObject(child, &CC5OriginalSubviewTransformKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
-                CGAffineTransform scaled = CGAffineTransformScale(saved.CGAffineTransformValue, 0.8, 0.8);
-                if (!CGAffineTransformEqualToTransform(child.transform, scaled)) child.transform = scaled;
+                CGAffineTransform transform = CGAffineTransformScale(saved.CGAffineTransformValue, 0.8, 0.8);
+                if (fabs(dx) > 0.5 || fabs(dy) > 0.5) transform = CGAffineTransformTranslate(transform, dx, dy);
+                if (!CGAffineTransformEqualToTransform(child.transform, transform)) child.transform = transform;
             }
-            os_log(TweakLog(), "CC5_NETWORK scaled container=%{public}@ buttons=%lu scale=0.8", NSStringFromClass(view.class), (unsigned long)buttons.count);
+            os_log(TweakLog(), "CC5_NETWORK scaledCentered container=%{public}@ bounds=%{public}@ buttons=%lu visible=%lu boxCenter=(%.1f,%.1f) dx=%.1f dy=%.1f scale=0.8",
+                   NSStringFromClass(view.class), NSStringFromCGRect(view.bounds),
+                   (unsigned long)buttons.count, (unsigned long)visible,
+                   visible >= 4 ? (minX + maxX) * 0.5 : 0.0, visible >= 4 ? (minY + maxY) * 0.5 : 0.0, dx, dy);
         }
     }
     for (UIView *child in view.subviews) CC5CenterNetworkSubviews(child, depth + 1);
