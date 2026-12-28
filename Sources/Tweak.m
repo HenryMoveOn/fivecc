@@ -43,7 +43,6 @@ static void CC5WidenProvider(id provider) {
     if (limit.width != 4) return;
     limit.width = 5;
     memcpy(field, &limit, sizeof(limit));
-    os_log(TweakLog(), "CC5_PROVIDER widened packing limit to five columns");
 }
 
 static void (*CC5OriginalRegenerateRects)(id, SEL, id, id);
@@ -52,47 +51,11 @@ static void CC5RegenerateRectsHook(id self, SEL cmd, id identifiers, id sizes) {
     CC5OriginalRegenerateRects(self, cmd, identifiers, sizes);
 }
 
-static void CC5TraceObject(id object) {
-    unsigned int count = 0;
-    Class cls = object_getClass(object);
-    os_log(TweakLog(), "CC5_PROVIDER class=%{public}s", class_getName(cls));
-    Ivar *ivars = class_copyIvarList(cls, &count);
-    for (unsigned int i = 0; i < count; i++) {
-        Ivar ivar = ivars[i];
-        const char *name = ivar_getName(ivar);
-        const char *type = ivar_getTypeEncoding(ivar);
-        if (type && *type == '@') {
-            id value = object_getIvar(object, ivar);
-            os_log(TweakLog(), "CC5_PROVIDER %{public}s class=%{public}s", name, value ? object_getClassName(value) : "nil");
-            if ([value isKindOfClass:NSArray.class]) {
-                Class rule = objc_getClass("CCUIControlCenterPositionProviderPackingRule");
-                for (id item in (NSArray *)value) {
-                    if (rule && [item isKindOfClass:rule]) CC5TraceObject(item);
-                    else break;
-                }
-            }
-        } else if (type && (*type == 'Q' || *type == '{')) {
-            NSUInteger length = 0;
-            NSGetSizeAndAlignment(type, &length, NULL);
-            unsigned long long values[4] = {0};
-            if (length <= sizeof(values)) {
-                memcpy(values, (const char *)(__bridge const void *)object + ivar_getOffset(ivar), length);
-                os_log(TweakLog(), "CC5_PROVIDER %{public}s %{public}s = %llu,%llu,%llu,%llu", name, type, values[0], values[1], values[2], values[3]);
-            }
-        }
-    }
-    free(ivars);
-}
-
-static void CC5TraceNetwork(UIView *view, NSUInteger depth, BOOL inNetwork, NSUInteger *budget) {
-    if (depth > 24 || !*budget) return;
-    NSString *name = NSStringFromClass(view.class);
-    BOOL network = inNetwork || [name containsString:@"Connectivity"] || [name containsString:@"Network"] || [name containsString:@"Wifi"] || [name containsString:@"WiFi"] || [name containsString:@"Airplane"] || [name containsString:@"Bluetooth"];
-    --*budget;
-    os_log(TweakLog(), "CC5_VIEW depth=%lu network=%d class=%{public}@ children=%lu frame=%{public}@ bounds=%{public}@", (unsigned long)depth, network, name, (unsigned long)view.subviews.count, NSStringFromCGRect(view.frame), NSStringFromCGRect(view.bounds));
-    NSUInteger childCount = view.subviews.count;
-    if (network) childCount = MIN(childCount, 10);
-    for (NSUInteger index = 0; index < childCount; index++) CC5TraceNetwork(view.subviews[index], depth + 1, network, budget);
+static os_log_t CC5RotationLog(void) {
+    static os_log_t log;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ log = os_log_create(APELIN_PACKAGE_ID ".network-rotation", "geometry"); });
+    return log;
 }
 
 static char CC5OriginalSubviewTransformKey;
@@ -101,59 +64,99 @@ static char CC5ApplyingCenteringKey;
 static char CC5SnapshotSamplesKey;
 static char CC5SnapshotFollowupKey;
 static void CC5ScheduleParentCentering(UIView *button);
+static BOOL CC5HasActiveAncestorAnimation(UIView *view);
+
+// Compact one-decimal geometry keeps each unified log payload small.
+static NSString *CC5Rect(CGRect rect) {
+    if (CGRectIsNull(rect)) return @"empty";
+    return [NSString stringWithFormat:@"%.1f,%.1f,%.1f,%.1f", rect.origin.x, rect.origin.y, rect.size.width, rect.size.height];
+}
+
 static void CC5LogNetworkSnapshot(UIView *container, NSArray<UIView *> *buttons, const char *phase) {
-    if (!container) return;
-    UIInterfaceOrientation orientation = container.window.windowScene.interfaceOrientation;
-    int expanded = -1; // No responder exposed isExpanded.
-    UIResponder *responder = container;
-    for (NSUInteger level = 0; responder && level < 16; level++, responder = responder.nextResponder) {
-        SEL expandedSEL = NSSelectorFromString(@"isExpanded");
-        if ([responder isKindOfClass:UIViewController.class] && [responder respondsToSelector:expandedSEL]) {
-            BOOL (*sendBool)(id, SEL) = (BOOL (*)(id, SEL))objc_msgSend;
-            expanded = sendBool(responder, expandedSEL) ? 1 : 0;
-            break;
-        }
+    if (!NSThread.isMainThread || buttons.count < 4 || ![container isKindOfClass:UIScrollView.class]) return;
+    UIScrollView *scroll = (UIScrollView *)container;
+    UIWindow *window = scroll.window;
+    if (!window) return;
+    Class connectivity = objc_getClass("CCUIConnectivityModuleViewController");
+    UIResponder *owner = scroll.nextResponder;
+    for (NSUInteger level = 0; owner && level < 16; level++, owner = owner.nextResponder) {
+        if ([owner isKindOfClass:connectivity]) break;
     }
-    BOOL animating = NO;
-    UIView *ancestor = container;
-    for (NSUInteger level = 0; ancestor && level < 12; level++, ancestor = ancestor.superview) {
-        if (ancestor.layer.animationKeys.count) { animating = YES; break; }
+    if (![owner isKindOfClass:connectivity]) return;
+
+    UIInterfaceOrientation orientation = window.windowScene.interfaceOrientation;
+    SEL expandedSEL = NSSelectorFromString(@"isExpanded");
+    int expanded = [owner respondsToSelector:expandedSEL] ? ((BOOL (*)(id, SEL))objc_msgSend)(owner, expandedSEL) : -1;
+    BOOL transformBusy = CC5HasActiveAncestorAnimation(scroll);
+    BOOL hasAnimationKeys = NO;
+    for (UIView *node = scroll; node; node = node.superview) {
+        if (node.layer.animationKeys.count) { hasAnimationKeys = YES; break; }
     }
     CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     NSString *phaseKey = @(phase);
-    NSMutableDictionary *samples = objc_getAssociatedObject(container, &CC5SnapshotSamplesKey);
-    if (!samples) {
-        samples = [NSMutableDictionary dictionary];
-        objc_setAssociatedObject(container, &CC5SnapshotSamplesKey, samples, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    NSMutableDictionary *samples = objc_getAssociatedObject(scroll, &CC5SnapshotSamplesKey);
     NSArray<NSNumber *> *previous = samples[phaseKey];
     BOOL sameState = previous && previous[1].integerValue == orientation && previous[2].intValue == expanded &&
-                     previous[3].boolValue == animating && previous[4].unsignedIntegerValue == buttons.count;
-    if (previous && now - previous[0].doubleValue < (sameState ? 0.12 : 0.025)) return;
-    samples[phaseKey] = @[@(now), @(orientation), @(expanded), @(animating), @(buttons.count)];
+                     previous[3].boolValue == transformBusy && previous[4].boolValue == hasAnimationKeys;
+    if (sameState && now - previous[0].doubleValue < 0.40) return;
 
-    NSMutableString *geometry = [NSMutableString stringWithFormat:@"frame=%@ bounds=%@", NSStringFromCGRect(container.frame), NSStringFromCGRect(container.bounds)];
-    if ([container isKindOfClass:UIScrollView.class]) {
-        UIScrollView *scroll = (UIScrollView *)container;
-        [geometry appendFormat:@" content=%@ offset=%@ inset=%@ adjustedInset=%@", NSStringFromCGSize(scroll.contentSize),
-            NSStringFromCGPoint(scroll.contentOffset), NSStringFromUIEdgeInsets(scroll.contentInset), NSStringFromUIEdgeInsets(scroll.adjustedContentInset)];
+    // Bound total output across all phases and container replacements: burst of six, then four samples/sec.
+    static CFTimeInterval refillTime;
+    static double credits = 6;
+    credits = MIN(6.0, credits + (now - refillTime) * 4.0);
+    refillTime = now;
+    if (credits < 1.0) return;
+    credits -= 1.0;
+    if (!samples) {
+        samples = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(scroll, &CC5SnapshotSamplesKey, samples, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    os_log(TweakLog(), "CC5_SNAPSHOT build=%{public}s phase=%{public}s t=%.6f container=%{public}p class=%{public}s orientation=%ld expanded=%d animating=%d count=%lu %{public}@",
-           APELIN_BUILD_ID, phase, now, (__bridge void *)container, class_getName(container.class), (long)orientation, expanded, animating, (unsigned long)buttons.count, geometry);
-    for (NSUInteger i = 0; i < buttons.count; i++) {
-        UIView *button = buttons[i];
+    samples[phaseKey] = @[@(now), @(orientation), @(expanded), @(transformBusy), @(hasAnimationKeys)];
+
+    // Model-space clipping in scroll coordinates, using converted bounding rects.
+    CGRect visible = [window convertRect:window.bounds toView:scroll];
+    UIView *clipper = nil;
+    for (UIView *node = scroll; node && node != window; node = node.superview) {
+        if (!node.clipsToBounds && !node.layer.masksToBounds) continue;
+        CGRect clipped = CGRectIntersection(visible, [node convertRect:node.bounds toView:scroll]);
+        if (!CGRectEqualToRect(clipped, visible)) clipper = node;
+        visible = clipped;
+    }
+    UIView *parent = scroll.superview;
+    CALayer *live = scroll.layer.presentationLayer;
+    CALayer *parentLive = parent.layer.presentationLayer;
+    CGPoint offset = scroll.contentOffset;
+    UIEdgeInsets inset = scroll.contentInset, adjusted = scroll.adjustedContentInset;
+    os_log(CC5RotationLog(), "CC5_ROT t=%.4f phase=%{public}s scroll=%{public}p orientation=%ld expanded=%d keys=%d transformBusy=%d bounds=%{public}@ frame=%{public}@ offset=(%.1f,%.1f) inset=(%.1f,%.1f,%.1f,%.1f) adjusted=(%.1f,%.1f,%.1f,%.1f) visible=%{public}@ clip=%{public}s parent=%{public}s/%{public}p parentBounds=%{public}@ parentFrame=%{public}@ liveBounds=%{public}@ liveFrame=%{public}@ liveParentFrame=%{public}@",
+           now, phase, (__bridge void *)scroll, (long)orientation, expanded, hasAnimationKeys, transformBusy,
+           CC5Rect(scroll.bounds), CC5Rect(scroll.frame), offset.x, offset.y, inset.top, inset.left, inset.bottom, inset.right,
+           adjusted.top, adjusted.left, adjusted.bottom, adjusted.right, CC5Rect(visible), clipper ? object_getClassName(clipper) : "window",
+           parent ? object_getClassName(parent) : "none", (__bridge void *)parent, CC5Rect(parent.bounds), CC5Rect(parent.frame),
+           live ? CC5Rect(live.bounds) : @"-", live ? CC5Rect(live.frame) : @"-", parentLive ? CC5Rect(parentLive.frame) : @"-");
+
+    NSArray<UIView *> *ordered = [buttons sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        if (a.center.y != b.center.y) return a.center.y < b.center.y ? NSOrderedAscending : NSOrderedDescending;
+        if (a.center.x != b.center.x) return a.center.x < b.center.x ? NSOrderedAscending : NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    NSMutableString *grid = [NSMutableString string];
+    for (NSUInteger i = 0; i < 4; i++) {
+        UIView *button = ordered[i];
+        CGRect frame = button.frame;
         CALayer *presentation = button.layer.presentationLayer;
-        os_log(TweakLog(), "CC5_BUTTON phase=%{public}s t=%.6f container=%{public}p index=%lu button=%{public}p center=%{public}@ frame=%{public}@ transform=%{public}@ presentationPosition=%{public}@ alpha=%.2f hidden=%d",
-               phase, now, (__bridge void *)container, (unsigned long)i, (__bridge void *)button, NSStringFromCGPoint(button.center), NSStringFromCGRect(button.frame),
-               NSStringFromCGAffineTransform(button.transform), presentation ? NSStringFromCGPoint(presentation.position) : @"none", button.alpha, button.hidden);
+        [grid appendFormat:@" %p:[%@|%.1f,%.1f|%@|%@|%d/%.2f]", (__bridge void *)button, CC5Rect(frame),
+            button.center.x, button.center.y, CC5Rect(CGRectIntersection(visible, frame)),
+            presentation ? CC5Rect(presentation.frame) : @"-", button.hidden, button.alpha];
     }
+    os_log(CC5RotationLog(), "CC5_GRID t=%.4f scroll=%{public}p total=%lu top4=[frame|center|visible|liveFrame|hidden/alpha]%{public}@",
+           now, (__bridge void *)scroll, (unsigned long)buttons.count, grid);
 }
 
 static void CC5ScheduleSnapshotFollowup(UIScrollView *scroll) {
     if (objc_getAssociatedObject(scroll, &CC5SnapshotFollowupKey)) return;
     objc_setAssociatedObject(scroll, &CC5SnapshotFollowupKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIScrollView *weakScroll = scroll;
-    const NSTimeInterval delays[] = {0.06, 0.24, 0.55, 1.0};
+    const NSTimeInterval delays[] = {0.12, 0.55, 1.6};
     for (NSUInteger i = 0; i < sizeof(delays) / sizeof(delays[0]); i++) {
         BOOL last = i == sizeof(delays) / sizeof(delays[0]) - 1;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -280,30 +283,6 @@ static id CC5ProviderInitRulesHook(id self, SEL cmd, id rules) {
     return result;
 }
 
-static void (*CC5OriginalRefreshProviders)(id, SEL);
-
-static void CC5RefreshProvidersHook(id self, SEL cmd) {
-    os_log(TweakLog(), "CC5_DIAG refreshPositionProviders");
-    CC5OriginalRefreshProviders(self, cmd);
-}
-static id (*CC5OriginalProviderForOrientation)(id, SEL, long);
-static id CC5ProviderForOrientationHook(id self, SEL cmd, long orientation) {
-    id provider = CC5OriginalProviderForOrientation(self, cmd, orientation);
-    static CFTimeInterval lastTrace;
-    CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (provider && orientation == UIInterfaceOrientationPortrait && now - lastTrace > 3) {
-        lastTrace = now;
-        CC5TraceObject(provider);
-        __weak UIViewController *controller = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
-            NSUInteger budget = 40;
-            UIView *root = controller.viewIfLoaded.window ?: controller.viewIfLoaded;
-            if (root) CC5TraceNetwork(root, 0, NO, &budget);
-        });
-    }
-    return provider;
-}
-
 static CGFloat (*CC5OriginalItemEdgeSize)(id, SEL);
 static CGFloat CC5ItemEdgeSizeHook(id self, SEL cmd) {
     CGFloat value = CC5OriginalItemEdgeSize(self, cmd);
@@ -421,14 +400,6 @@ static void CC5CollectionLayoutHook(id self, SEL cmd) {
     UIView *root = [self viewIfLoaded];
     if (root) {
         CC5SnapshotNetworkViews(root, 0, "collection-viewDidLayoutSubviews");
-        static CFTimeInterval lastTrace;
-        CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-        if (now - lastTrace > 1.0) {
-            lastTrace = now;
-            NSUInteger budget = 500;
-            os_log(TweakLog(), "CC5_VIEWTRACE controller=%{public}s root=%{public}@", object_getClassName(self), NSStringFromClass(root.class));
-            CC5TraceNetwork(root, 0, NO, &budget);
-        }
         CC5ScheduleSettledCentering(self);
     }
 }
@@ -472,16 +443,6 @@ static void CC5InstallLayoutDiagnostics(void) {
         if (class_getInstanceMethod(collection, layout) && !CC5OriginalCollectionLayout) {
             MSHookMessageEx(collection, layout, (IMP)CC5CollectionLayoutHook, (IMP *)&CC5OriginalCollectionLayout);
             os_log(TweakLog(), "CC5_DIAG collectionLayoutHook=yes");
-        }
-        SEL refresh = NSSelectorFromString(@"_refreshPositionProviders");
-        if (class_getInstanceMethod(collection, refresh) && !CC5OriginalRefreshProviders) {
-            MSHookMessageEx(collection, refresh, (IMP)CC5RefreshProvidersHook, (IMP *)&CC5OriginalRefreshProviders);
-            os_log(TweakLog(), "CC5_DIAG refreshMethod=yes");
-        }
-        SEL providerSEL = NSSelectorFromString(@"_positionProviderForInterfaceOrientation:");
-        if (class_getInstanceMethod(collection, providerSEL) && !CC5OriginalProviderForOrientation) {
-            MSHookMessageEx(collection, providerSEL, (IMP)CC5ProviderForOrientationHook, (IMP *)&CC5OriginalProviderForOrientation);
-            os_log(TweakLog(), "CC5_DIAG orientationMethod=yes");
         }
     }
     Class provider = objc_getClass("CCUIControlCenterPositionProvider");
