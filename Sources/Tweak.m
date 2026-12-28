@@ -101,7 +101,7 @@ static char CC5CenteringScheduledKey;
 static char CC5ApplyingCenteringKey;
 static void CC5ScheduleParentCentering(UIView *button);
 static void CC5WriteNetworkSnapshot(UIView *container, NSArray<UIView *> *buttons, const char *phase) {
-    const char *path = "/private/var/tmp/cc5-network-layout.txt";
+    const char *path = "/private/var/tmp/cc5-network-hierarchy.txt";
     FILE *file = fopen(path, "a");
     if (!file) {
         os_log_error(TweakLog(), "CC5_SNAPSHOT open failed errno=%d", errno);
@@ -126,6 +126,18 @@ static void CC5WriteNetworkSnapshot(UIView *container, NSArray<UIView *> *button
                 (unsigned long)i, button.center.x, button.center.y, button.frame.origin.x, button.frame.origin.y,
                 button.frame.size.width, button.frame.size.height, button.bounds.size.width, button.bounds.size.height,
                 button.transform.a, button.transform.d, button.hidden, button.alpha);
+        UIView *node = button;
+        NSUInteger level = 0;
+        while (node && level < 12) {
+            CGRect inWindow = node.window ? [node convertRect:node.bounds toView:node.window] : CGRectZero;
+            fprintf(file, "    ancestor[%lu] class=%s frame={{%.2f,%.2f},{%.2f,%.2f}} bounds={{%.2f,%.2f},{%.2f,%.2f}} clip=%d hidden=%d windowRect={{%.2f,%.2f},{%.2f,%.2f}}\n",
+                    (unsigned long)level, class_getName(node.class), node.frame.origin.x, node.frame.origin.y,
+                    node.frame.size.width, node.frame.size.height, node.bounds.origin.x, node.bounds.origin.y,
+                    node.bounds.size.width, node.bounds.size.height, node.clipsToBounds, node.hidden,
+                    inWindow.origin.x, inWindow.origin.y, inWindow.size.width, inWindow.size.height);
+            node = node.superview;
+            level++;
+        }
     }
     fflush(file);
     fclose(file);
@@ -137,8 +149,22 @@ static void CC5WriteNetworkSnapshot(UIView *container, NSArray<UIView *> *button
 // 一致尺寸识别。缩放用 transform（只缩放），居中直接改 center：只统计中心真正落在容器可视区
 // 内的按钮（第三行中心始终在可视区下方，不会被算入），且要求恰好 4 个构成规则 2×2 网格才居中，
 // 动画中间态跳过，避免展开/收起时误平移。
+static BOOL CC5HasActiveAncestorAnimation(UIView *view) {
+    UIView *node = view;
+    for (NSUInteger level = 0; node && level < 12; level++, node = node.superview) {
+        CALayer *presentation = node.layer.presentationLayer;
+        if (presentation) {
+            CATransform3D presentationTransform = presentation.transform;
+            CATransform3D modelTransform = node.layer.transform;
+            if (memcmp(&presentationTransform, &modelTransform, sizeof(CATransform3D)) != 0) return YES;
+        }
+    }
+    return NO;
+}
+
 static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
     if (depth > 30) return;
+    if (CC5HasActiveAncestorAnimation(view)) return;
     Class labeledButtonClass = objc_getClass("CCUILabeledRoundButton");
     if (labeledButtonClass) {
         NSMutableArray<UIView *> *buttons = [NSMutableArray array];
@@ -301,7 +327,6 @@ static void CC5ButtonSetCenterHook(id self, SEL cmd, CGPoint center) {
                 CC5WriteNetworkSnapshot(parent, siblings, "system-setCenter");
             }
         }
-        CC5ScheduleParentCentering(button);
     }
 }
 
@@ -326,8 +351,8 @@ static void CC5ScheduleSettledCentering(id controller) {
     NSUInteger generation = [objc_getAssociatedObject(controller, &CC5LayoutGenerationKey) unsignedIntegerValue] + 1;
     objc_setAssociatedObject(controller, &CC5LayoutGenerationKey, @(generation), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak id weakController = controller;
-    const NSTimeInterval delays[] = {0.08, 0.22, 0.45};
-    for (NSUInteger index = 0; index < 3; index++) {
+    const NSTimeInterval delays[] = {0.08, 0.22, 0.45, 0.72, 0.95};
+    for (NSUInteger index = 0; index < sizeof(delays) / sizeof(delays[0]); index++) {
         NSTimeInterval delay = delays[index];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             id target = weakController;
