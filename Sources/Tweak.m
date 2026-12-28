@@ -331,14 +331,15 @@ static void CC5ConnectivityLayoutHook(id self, SEL cmd) {
         BOOL insetChanged = !UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, inset);
         if (insetChanged) scroll.contentInset = inset;
         CC5ScheduleSnapshotFollowup(scroll);
-        NSUInteger visibleButtonCount = 0;
-        for (UIView *button in buttons) if (!button.hidden && button.alpha > 0.01) visibleButtonCount++;
-        if (!expanded && visibleButtonCount == 4) {
+        if (!expanded) {
             __weak UIScrollView *weakScroll = scroll;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                UIScrollView *target = weakScroll;
-                if (target.window) CC5CenterNetworkSubviews(target, 0);
-            });
+            const NSTimeInterval delays[] = {0.03, 0.12, 0.30, 0.60};
+            for (NSUInteger i = 0; i < sizeof(delays) / sizeof(delays[0]); i++) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    UIScrollView *target = weakScroll;
+                    if (target.window) CC5CenterNetworkSubviews(target, 0);
+                });
+            }
         }
     }
 }
