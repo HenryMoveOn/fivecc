@@ -6,9 +6,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <math.h>
-#import <stdio.h>
 #import <string.h>
-#import <errno.h>
 
 static os_log_t TweakLog(void) {
     static os_log_t log;
@@ -100,67 +98,73 @@ static void CC5TraceNetwork(UIView *view, NSUInteger depth, BOOL inNetwork, NSUI
 static char CC5OriginalSubviewTransformKey;
 static char CC5CenteringScheduledKey;
 static char CC5ApplyingCenteringKey;
-static const BOOL CC5LayoutFileDiagnosticsEnabled = YES;
+static char CC5SnapshotSamplesKey;
+static char CC5SnapshotFollowupKey;
 static void CC5ScheduleParentCentering(UIView *button);
-static void CC5WriteNetworkSnapshot(UIView *container, NSArray<UIView *> *buttons, const char *phase) {
-    if (!CC5LayoutFileDiagnosticsEnabled || !container) return;
-    const char *path = "/private/var/tmp/cc5-network-hierarchy.txt";
-    FILE *file = fopen(path, "a");
-    if (!file) {
-        os_log_error(TweakLog(), "CC5_SNAPSHOT open failed errno=%d", errno);
-        return;
-    }
-    if (fseek(file, 0, SEEK_END) != 0 || ftell(file) >= 128 * 1024) {
-        fclose(file);
-        return;
-    }
+static void CC5LogNetworkSnapshot(UIView *container, NSArray<UIView *> *buttons, const char *phase) {
+    if (!container) return;
     UIInterfaceOrientation orientation = container.window.windowScene.interfaceOrientation;
-    BOOL expanded = NO;
+    int expanded = -1; // No responder exposed isExpanded.
     UIResponder *responder = container;
     for (NSUInteger level = 0; responder && level < 16; level++, responder = responder.nextResponder) {
-        if ([responder isKindOfClass:UIViewController.class]) {
-            SEL expandedSEL = NSSelectorFromString(@"isExpanded");
-            if ([responder respondsToSelector:expandedSEL]) {
-                BOOL (*sendBool)(id, SEL) = (BOOL (*)(id, SEL))objc_msgSend;
-                expanded = sendBool(responder, expandedSEL);
-                break;
-            }
+        SEL expandedSEL = NSSelectorFromString(@"isExpanded");
+        if ([responder isKindOfClass:UIViewController.class] && [responder respondsToSelector:expandedSEL]) {
+            BOOL (*sendBool)(id, SEL) = (BOOL (*)(id, SEL))objc_msgSend;
+            expanded = sendBool(responder, expandedSEL) ? 1 : 0;
+            break;
         }
     }
-    if (fseek(file, 0, SEEK_END) != 0 || ftell(file) >= 128 * 1024) {
-        fclose(file);
-        return;
+    BOOL animating = NO;
+    UIView *ancestor = container;
+    for (NSUInteger level = 0; ancestor && level < 12; level++, ancestor = ancestor.superview) {
+        if (ancestor.layer.animationKeys.count) { animating = YES; break; }
     }
-    char snapshot[4096];
-    size_t snapshotStart = (size_t)ftell(file);
-    int written = snprintf(snapshot, sizeof(snapshot), "phase=%s time=%.6f orientation=%ld expanded=%d class=%s frame={{%.2f,%.2f},{%.2f,%.2f}} bounds={{%.2f,%.2f},{%.2f,%.2f}} count=%lu\n",
-            phase, NSProcessInfo.processInfo.systemUptime, (long)orientation, expanded, class_getName(container.class),
-            container.frame.origin.x, container.frame.origin.y, container.frame.size.width, container.frame.size.height,
-            container.bounds.origin.x, container.bounds.origin.y, container.bounds.size.width, container.bounds.size.height,
-            (unsigned long)buttons.count);
-    if (written < 0 || (size_t)written >= sizeof(snapshot)) { fclose(file); return; }
-    size_t used = (size_t)written;
+    CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    NSString *phaseKey = @(phase);
+    NSMutableDictionary *samples = objc_getAssociatedObject(container, &CC5SnapshotSamplesKey);
+    if (!samples) {
+        samples = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(container, &CC5SnapshotSamplesKey, samples, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSArray<NSNumber *> *previous = samples[phaseKey];
+    BOOL sameState = previous && previous[1].integerValue == orientation && previous[2].intValue == expanded &&
+                     previous[3].boolValue == animating && previous[4].unsignedIntegerValue == buttons.count;
+    if (previous && now - previous[0].doubleValue < (sameState ? 0.12 : 0.025)) return;
+    samples[phaseKey] = @[@(now), @(orientation), @(expanded), @(animating), @(buttons.count)];
+
+    NSMutableString *geometry = [NSMutableString stringWithFormat:@"frame=%@ bounds=%@", NSStringFromCGRect(container.frame), NSStringFromCGRect(container.bounds)];
     if ([container isKindOfClass:UIScrollView.class]) {
         UIScrollView *scroll = (UIScrollView *)container;
-        UIEdgeInsets inset = scroll.contentInset;
-        written = snprintf(snapshot + used, sizeof(snapshot) - used, "  scroll content={{%.2f,%.2f}} offset={{%.2f,%.2f}} inset={{%.2f,%.2f,%.2f,%.2f}}\n",
-                scroll.contentSize.width, scroll.contentSize.height, scroll.contentOffset.x, scroll.contentOffset.y,
-                inset.top, inset.left, inset.bottom, inset.right);
-        if (written < 0 || (size_t)written >= sizeof(snapshot) - used) { fclose(file); return; }
-        used += (size_t)written;
+        [geometry appendFormat:@" content=%@ offset=%@ inset=%@ adjustedInset=%@", NSStringFromCGSize(scroll.contentSize),
+            NSStringFromCGPoint(scroll.contentOffset), NSStringFromUIEdgeInsets(scroll.contentInset), NSStringFromUIEdgeInsets(scroll.adjustedContentInset)];
     }
+    os_log(TweakLog(), "CC5_SNAPSHOT build=%{public}s phase=%{public}s t=%.6f container=%{public}p class=%{public}s orientation=%ld expanded=%d animating=%d count=%lu %{public}@",
+           APELIN_BUILD_ID, phase, now, (__bridge void *)container, class_getName(container.class), (long)orientation, expanded, animating, (unsigned long)buttons.count, geometry);
     for (NSUInteger i = 0; i < buttons.count; i++) {
         UIView *button = buttons[i];
-        written = snprintf(snapshot + used, sizeof(snapshot) - used, "  button[%lu] center={{%.2f,%.2f}} frame={{%.2f,%.2f},{%.2f,%.2f}} transform={{%.4f,%.4f,%.4f,%.4f,%.2f,%.2f}}\n",
-                (unsigned long)i, button.center.x, button.center.y, button.frame.origin.x, button.frame.origin.y,
-                button.frame.size.width, button.frame.size.height, button.transform.a, button.transform.b,
-                button.transform.c, button.transform.d, button.transform.tx, button.transform.ty);
-        if (written < 0 || (size_t)written >= sizeof(snapshot) - used) { fclose(file); return; }
-        used += (size_t)written;
+        CALayer *presentation = button.layer.presentationLayer;
+        os_log(TweakLog(), "CC5_BUTTON phase=%{public}s t=%.6f container=%{public}p index=%lu button=%{public}p center=%{public}@ frame=%{public}@ transform=%{public}@ presentationPosition=%{public}@ alpha=%.2f hidden=%d",
+               phase, now, (__bridge void *)container, (unsigned long)i, (__bridge void *)button, NSStringFromCGPoint(button.center), NSStringFromCGRect(button.frame),
+               NSStringFromCGAffineTransform(button.transform), presentation ? NSStringFromCGPoint(presentation.position) : @"none", button.alpha, button.hidden);
     }
-    if (snapshotStart + used > 128 * 1024) { fclose(file); return; }
-    if (fwrite(snapshot, 1, used, file) != used) {
-        os_log_error(TweakLog(), "CC5_SNAPSHOT write failed errno=%d", errno);
+}
+
+static void CC5ScheduleSnapshotFollowup(UIScrollView *scroll) {
+    if (objc_getAssociatedObject(scroll, &CC5SnapshotFollowupKey)) return;
+    objc_setAssociatedObject(scroll, &CC5SnapshotFollowupKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIScrollView *weakScroll = scroll;
+    const NSTimeInterval delays[] = {0.06, 0.24, 0.55, 1.0};
+    for (NSUInteger i = 0; i < sizeof(delays) / sizeof(delays[0]); i++) {
+        BOOL last = i == sizeof(delays) / sizeof(delays[0]) - 1;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIScrollView *target = weakScroll;
+            if (last && target) objc_setAssociatedObject(target, &CC5SnapshotFollowupKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!target.window) return;
+            Class buttonClass = objc_getClass("CCUILabeledRoundButton");
+            NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+            for (UIView *child in target.subviews) if ([child isKindOfClass:buttonClass]) [buttons addObject:child];
+            CC5LogNetworkSnapshot(target, buttons, "connectivity-followup");
+        });
     }
 }
 
@@ -238,7 +242,7 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 }
                 objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
-            CC5WriteNetworkSnapshot(view, buttons, "after-center");
+            CC5LogNetworkSnapshot(view, buttons, "after-center");
             // 仅复核中心确有变化时安排一次，避免稳定布局下无限自调度。
             if (buttons.count == 4) {
                 BOOL needsCentering = NO;
@@ -328,9 +332,10 @@ static void CC5ConnectivityLayoutHook(id self, SEL cmd) {
         NSMutableArray<UIView *> *buttons = [NSMutableArray array];
         Class labeledButtonClass = objc_getClass("CCUILabeledRoundButton");
         if (labeledButtonClass) for (UIView *item in scroll.subviews) if ([item isKindOfClass:labeledButtonClass]) [buttons addObject:item];
-        CC5WriteNetworkSnapshot(scroll, buttons, "connectivity-viewWillLayoutSubviews");
+        CC5LogNetworkSnapshot(scroll, buttons, "connectivity-viewWillLayoutSubviews");
         UIEdgeInsets inset = expanded ? UIEdgeInsetsZero : UIEdgeInsetsMake(-4.0, -9.0, 0.0, 0.0);
         if (!UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, inset)) scroll.contentInset = inset;
+        CC5ScheduleSnapshotFollowup(scroll);
     }
 }
 
@@ -353,12 +358,7 @@ static void CC5ButtonSetCenterHook(id self, SEL cmd, CGPoint center) {
         if (labeledButtonClass && [button isKindOfClass:labeledButtonClass]) {
             NSMutableArray<UIView *> *siblings = [NSMutableArray array];
             for (UIView *child in parent.subviews) if ([child isKindOfClass:labeledButtonClass]) [siblings addObject:child];
-            static CFTimeInterval lastCapture;
-            CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-            if (siblings.count >= 4 && now - lastCapture > 0.08) {
-                lastCapture = now;
-                CC5WriteNetworkSnapshot(parent, siblings, "setCenter");
-            }
+            if (siblings.count >= 4) CC5LogNetworkSnapshot(parent, siblings, "setCenter");
         }
     }
 }
@@ -402,7 +402,7 @@ static void CC5SnapshotNetworkViews(UIView *view, NSUInteger depth, const char *
     if ([view isKindOfClass:UIScrollView.class] && labeledButtonClass) {
         NSMutableArray<UIView *> *buttons = [NSMutableArray array];
         for (UIView *child in view.subviews) if ([child isKindOfClass:labeledButtonClass]) [buttons addObject:child];
-        if (buttons.count >= 4) CC5WriteNetworkSnapshot(view, buttons, phase);
+        if (buttons.count >= 4) CC5LogNetworkSnapshot(view, buttons, phase);
     }
     for (UIView *child in view.subviews) CC5SnapshotNetworkViews(child, depth + 1, phase);
 }
