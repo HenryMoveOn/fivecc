@@ -7,6 +7,7 @@
 #import <math.h>
 #import <stdio.h>
 #import <string.h>
+#import <errno.h>
 
 static os_log_t TweakLog(void) {
     static os_log_t log;
@@ -100,10 +101,16 @@ static char CC5CenteringScheduledKey;
 static char CC5ApplyingCenteringKey;
 static void CC5ScheduleParentCentering(UIView *button);
 static void CC5WriteNetworkSnapshot(UIView *container, NSArray<UIView *> *buttons, const char *phase) {
-    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"cc5-network-layout.txt"];
-    if (![path hasPrefix:@"/"]) return;
-    FILE *file = fopen(path.fileSystemRepresentation, "a");
-    if (!file) return;
+    const char *path = "/private/var/tmp/cc5-network-layout.txt";
+    FILE *file = fopen(path, "a");
+    if (!file) {
+        os_log_error(TweakLog(), "CC5_SNAPSHOT open failed errno=%d", errno);
+        return;
+    }
+    if (fseek(file, 0, SEEK_END) != 0 || ftell(file) > 128 * 1024) {
+        fclose(file);
+        return;
+    }
     fprintf(file, "phase=%s time=%.3f class=%s bounds={{%.2f,%.2f},{%.2f,%.2f}} frame={{%.2f,%.2f},{%.2f,%.2f}} offset={{%.2f,%.2f}} content={{%.2f,%.2f}} count=%lu\n",
             phase, NSProcessInfo.processInfo.systemUptime, class_getName(container.class),
             container.bounds.origin.x, container.bounds.origin.y, container.bounds.size.width, container.bounds.size.height,
