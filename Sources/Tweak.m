@@ -93,6 +93,8 @@ static void CC5TraceNetwork(UIView *view, NSUInteger depth, BOOL inNetwork, NSUI
 }
 
 static char CC5OriginalSubviewTransformKey;
+static char CC5CenteringScheduledKey;
+static void CC5ScheduleParentCentering(UIView *button);
 
 // 网络模块的按钮（CCUILabeledRoundButton）的直接父视图是一个普通 UIScrollView，常驻 6 个
 // 按钮（第三行裁剪在可视区外），类名不含 Connectivity/Network 等字样；按容器内按钮数量与
@@ -161,6 +163,7 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 os_log(TweakLog(), "CC5_NETWORK anchored container=%{public}@ anchors=4 dx=%.1f dy=%.1f scale=0.8",
                        NSStringFromClass(view.class), dx, dy);
             }
+            for (UIView *child in buttons) CC5ScheduleParentCentering(child);
         }
     }
     for (UIView *child in view.subviews) CC5CenterNetworkSubviews(child, depth + 1);
@@ -215,6 +218,25 @@ static id CC5ControlCenterWindowInitHook(id self, SEL cmd, id scene, id root, id
     id result = CC5OriginalControlCenterWindowInit(self, cmd, scene, root, strategy, role, debugName);
     os_log(TweakLog(), "CC5_DIAG controlCenterWindowInit");
     return result;
+}
+
+static void (*CC5OriginalButtonSetCenter)(id, SEL, CGPoint);
+static void CC5ButtonSetCenterHook(id self, SEL cmd, CGPoint center) {
+    CC5OriginalButtonSetCenter(self, cmd, center);
+    CC5ScheduleParentCentering((UIView *)self);
+}
+
+static void CC5ScheduleParentCentering(UIView *button) {
+    UIView *parent = button.superview;
+    if (!parent || objc_getAssociatedObject(parent, &CC5CenteringScheduledKey)) return;
+    objc_setAssociatedObject(parent, &CC5CenteringScheduledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakParent = parent;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *container = weakParent;
+        if (!container) return;
+        objc_setAssociatedObject(container, &CC5CenteringScheduledKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CC5CenterNetworkSubviews(container, 0);
+    });
 }
 
 static char CC5LayoutGenerationKey;
@@ -279,6 +301,12 @@ static void CC5InstallLayoutDiagnostics(void) {
         if (class_getInstanceMethod(modular, update) && !CC5OriginalUpdateModules) {
             MSHookMessageEx(modular, update, (IMP)CC5UpdateModulesHook, (IMP *)&CC5OriginalUpdateModules);
             os_log(TweakLog(), "CC5_DIAG modularUpdateMethod=yes");
+        }
+        Class labeledButton = objc_getClass("CCUILabeledRoundButton");
+        SEL setCenter = @selector(setCenter:);
+        if (labeledButton && class_getInstanceMethod(labeledButton, setCenter) && !CC5OriginalButtonSetCenter) {
+            MSHookMessageEx(labeledButton, setCenter, (IMP)CC5ButtonSetCenterHook, (IMP *)&CC5OriginalButtonSetCenter);
+            os_log(TweakLog(), "CC5_DIAG buttonSetCenterHook=yes");
         }
     }
     Class collection = objc_getClass("CCUIModuleCollectionViewController");
