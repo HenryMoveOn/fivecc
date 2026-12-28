@@ -66,6 +66,19 @@ static char CC5SnapshotFollowupKey;
 static void CC5ScheduleParentCentering(UIView *button);
 static BOOL CC5HasActiveAncestorAnimation(UIView *view);
 
+// Return the ancestor-clipped visible area expressed in the view's own coordinate space.
+static CGRect CC5VisibleRectInView(UIView *view) {
+    UIWindow *window = view.window;
+    if (!window) return view.bounds;
+    CGRect visible = [window convertRect:window.bounds toView:view];
+    for (UIView *node = view; node && node != window; node = node.superview) {
+        if (node != view && !node.clipsToBounds && !node.layer.masksToBounds) continue;
+        visible = CGRectIntersection(visible, [node convertRect:node.bounds toView:view]);
+        if (CGRectIsNull(visible) || CGRectIsEmpty(visible)) return CGRectZero;
+    }
+    return visible;
+}
+
 // Compact one-decimal geometry keeps each unified log payload small.
 static NSString *CC5Rect(CGRect rect) {
     if (CGRectIsNull(rect)) return @"empty";
@@ -113,14 +126,12 @@ static void CC5LogNetworkSnapshot(UIView *container, NSArray<UIView *> *buttons,
     }
     samples[phaseKey] = @[@(now), @(orientation), @(expanded), @(transformBusy), @(hasAnimationKeys)];
 
-    // Model-space clipping in scroll coordinates, using converted bounding rects.
-    CGRect visible = [window convertRect:window.bounds toView:scroll];
+    CGRect visible = CC5VisibleRectInView(scroll);
     UIView *clipper = nil;
     for (UIView *node = scroll; node && node != window; node = node.superview) {
-        if (!node.clipsToBounds && !node.layer.masksToBounds) continue;
-        CGRect clipped = CGRectIntersection(visible, [node convertRect:node.bounds toView:scroll]);
-        if (!CGRectEqualToRect(clipped, visible)) clipper = node;
-        visible = clipped;
+        if (node != scroll && !node.clipsToBounds && !node.layer.masksToBounds) continue;
+        CGRect nodeRect = [node convertRect:node.bounds toView:scroll];
+        if (!CGRectEqualToRect(CGRectIntersection(visible, nodeRect), visible)) clipper = node;
     }
     UIView *parent = scroll.superview;
     CALayer *live = scroll.layer.presentationLayer;
@@ -220,15 +231,14 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 CGAffineTransform scaled = CGAffineTransformScale(saved.CGAffineTransformValue, 0.8, 0.8);
                 if (!CGAffineTransformEqualToTransform(child.transform, scaled)) child.transform = scaled;
             }
-            // 2. 保持系统布局给出的按钮中心，不再二次压缩按钮间距。
-            //    80% 只作用于按钮自身；contentInset 由模块展开状态钩子处理。
             NSMutableArray<UIView *> *anchors = [NSMutableArray arrayWithArray:buttons];
             [anchors sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
                 if (fabs(a.center.y - b.center.y) > 1.0) return a.center.y < b.center.y ? NSOrderedAscending : NSOrderedDescending;
                 return a.center.x < b.center.x ? NSOrderedAscending : NSOrderedDescending;
             }];
             if (anchors.count > 4) [anchors removeObjectsInRange:NSMakeRange(4, anchors.count - 4)];
-            if (anchors.count == 4) {
+            CGRect centeringArea = CC5VisibleRectInView(view);
+            if (anchors.count == 4 && !CGRectIsEmpty(centeringArea)) {
                 CGFloat minX = CGFLOAT_MAX, maxX = -CGFLOAT_MAX;
                 CGFloat minY = CGFLOAT_MAX, maxY = -CGFLOAT_MAX;
                 for (UIView *child in anchors) {
@@ -236,8 +246,8 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                     minX = MIN(minX, CGRectGetMinX(frame)); maxX = MAX(maxX, CGRectGetMaxX(frame));
                     minY = MIN(minY, CGRectGetMinY(frame)); maxY = MAX(maxY, CGRectGetMaxY(frame));
                 }
-                CGFloat dx = CGRectGetMidX(view.bounds) - (minX + maxX) * 0.5;
-                CGFloat dy = CGRectGetMidY(view.bounds) - (minY + maxY) * 0.5;
+                CGFloat dx = CGRectGetMidX(centeringArea) - (minX + maxX) * 0.5;
+                CGFloat dy = CGRectGetMidY(centeringArea) - (minY + maxY) * 0.5;
                 objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 for (UIView *child in buttons) {
                     CGPoint center = child.center;
