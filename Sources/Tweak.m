@@ -236,10 +236,8 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 if (fabs(a.center.y - b.center.y) > 1.0) return a.center.y < b.center.y ? NSOrderedAscending : NSOrderedDescending;
                 return a.center.x < b.center.x ? NSOrderedAscending : NSOrderedDescending;
             }];
-            if (anchors.count > 4) [anchors removeObjectsInRange:NSMakeRange(4, anchors.count - 4)];
-            // The captured collapsed 2x2 state uses these four scroll-local centers.
-            // Keep this branch strictly to the collapsed four-button grid; expanded layouts
-            // (including the six-button rows) retain the system's coordinates.
+            // The captured collapsed 2x2 state uses these four scroll-local frame origins.
+            // Expanded layouts retain the system's coordinates.
             UIResponder *responder = view;
             BOOL expanded = YES;
             for (NSUInteger level = 0; responder && level < 16; level++, responder = responder.nextResponder) {
@@ -249,6 +247,19 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                         expanded = ((BOOL (*)(id, SEL))objc_msgSend)(responder, expandedSEL);
                     break;
                 }
+            }
+            if (!expanded) {
+                NSMutableArray<UIView *> *visibleButtons = [NSMutableArray array];
+                for (UIView *child in buttons) {
+                    if (!child.hidden && child.alpha > 0.01) [visibleButtons addObject:child];
+                }
+                [anchors removeAllObjects];
+                [anchors addObjectsFromArray:visibleButtons];
+                [anchors sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+                    if (fabs(a.center.y - b.center.y) > 1.0) return a.center.y < b.center.y ? NSOrderedAscending : NSOrderedDescending;
+                    return a.center.x < b.center.x ? NSOrderedAscending : NSOrderedDescending;
+                }];
+                if (anchors.count > 4) [anchors removeObjectsInRange:NSMakeRange(4, anchors.count - 4)];
             }
             if (anchors.count == 4 && !expanded) {
                 objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
