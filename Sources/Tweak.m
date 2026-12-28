@@ -323,6 +323,7 @@ static void CC5ConnectivityLayoutHook(id self, SEL cmd) {
         BOOL insetChanged = !UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, inset);
         if (insetChanged) scroll.contentInset = inset;
         objc_setAssociatedObject(scroll, &CC5CollapsedStateKey, @(!expanded), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!expanded) CC5CenterNetworkSubviews(scroll, 0);
         CC5ScheduleSnapshotFollowup(scroll);
         if (!expanded) {
             __weak UIScrollView *weakScroll = scroll;
