@@ -323,8 +323,16 @@ static void CC5ConnectivityLayoutHook(id self, SEL cmd) {
         if (labeledButtonClass) for (UIView *item in scroll.subviews) if ([item isKindOfClass:labeledButtonClass]) [buttons addObject:item];
         CC5LogNetworkSnapshot(scroll, buttons, "connectivity-viewWillLayoutSubviews");
         UIEdgeInsets inset = expanded ? UIEdgeInsetsZero : UIEdgeInsetsMake(-4.0, -9.0, 0.0, 0.0);
-        if (!UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, inset)) scroll.contentInset = inset;
+        BOOL insetChanged = !UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, inset);
+        if (insetChanged) scroll.contentInset = inset;
         CC5ScheduleSnapshotFollowup(scroll);
+        if (!expanded && buttons.count == 4 && insetChanged) {
+            __weak UIScrollView *weakScroll = scroll;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIScrollView *target = weakScroll;
+                if (target.window) CC5CenterNetworkSubviews(target, 0);
+            });
+        }
     }
 }
 
