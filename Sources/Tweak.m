@@ -368,7 +368,10 @@ static void CC5ButtonSetCenterHook(id self, SEL cmd, CGPoint center) {
         if (labeledButtonClass && [button isKindOfClass:labeledButtonClass]) {
             NSMutableArray<UIView *> *siblings = [NSMutableArray array];
             for (UIView *child in parent.subviews) if ([child isKindOfClass:labeledButtonClass]) [siblings addObject:child];
-            if (siblings.count >= 4) CC5LogNetworkSnapshot(parent, siblings, "setCenter");
+            if (siblings.count >= 4) {
+                CC5LogNetworkSnapshot(parent, siblings, "setCenter");
+                if (objc_getAssociatedObject(parent, &CC5CollapsedStateKey)) CC5ScheduleParentCentering(button);
+            }
         }
     }
 }
