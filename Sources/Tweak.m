@@ -128,28 +128,18 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 CGAffineTransform scaled = CGAffineTransformScale(saved.CGAffineTransformValue, 0.8, 0.8);
                 if (!CGAffineTransformEqualToTransform(child.transform, scaled)) child.transform = scaled;
             }
-            // 2. 居中：把按钮中心从 content 坐标换算到可视区坐标（减 contentOffset）判断可见，
-            //    恰好 4 个可见（2×2 收起态）才居中；动画中间态（5 个）与展开态（6 个）跳过。
-            CGFloat offsetX = 0.0, offsetY = 0.0;
-            if ([view isKindOfClass:UIScrollView.class]) {
-                UIScrollView *scroll = (UIScrollView *)view;
-                offsetX = scroll.contentOffset.x;
-                offsetY = scroll.contentOffset.y;
-            }
-            NSMutableArray<UIView *> *visible = [NSMutableArray array];
-            NSMutableString *detail = [NSMutableString string];
-            for (UIView *child in buttons) {
-                CGPoint c = child.center;
-                BOOL inBounds = CGRectContainsPoint(view.bounds, CGPointMake(c.x - offsetX, c.y - offsetY));
-                if (inBounds) [visible addObject:child];
-                [detail appendFormat:@" (%.0f,%.0f)%d", c.x, c.y, inBounds ? 1 : 0];
-            }
-            os_log(TweakLog(), "CC5_NETWORK diag bounds=%{public}@ offset=(%.0f,%.0f) visible=%lu centers=[%{public}@]",
-                   NSStringFromCGRect(view.bounds), offsetX, offsetY, (unsigned long)visible.count, detail);
-            if (visible.count == 4) {
+            // 2. 始终以最上方两行的四个按钮作为收起态锚点，不依赖容器裁剪或
+            //    contentOffset 推断展开状态；系统重排后依旧将这组锚点居中。
+            NSMutableArray<UIView *> *anchors = [NSMutableArray arrayWithArray:buttons];
+            [anchors sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+                if (fabs(a.center.y - b.center.y) > 1.0) return a.center.y < b.center.y ? NSOrderedAscending : NSOrderedDescending;
+                return a.center.x < b.center.x ? NSOrderedAscending : NSOrderedDescending;
+            }];
+            if (anchors.count > 4) [anchors removeObjectsInRange:NSMakeRange(4, anchors.count - 4)];
+            if (anchors.count == 4) {
                 CGFloat minX = CGFLOAT_MAX, maxX = -CGFLOAT_MAX;
                 CGFloat minY = CGFLOAT_MAX, maxY = -CGFLOAT_MAX;
-                for (UIView *child in visible) {
+                for (UIView *child in anchors) {
                     CGRect frame = child.frame;
                     minX = MIN(minX, CGRectGetMinX(frame));
                     maxX = MAX(maxX, CGRectGetMaxX(frame));
@@ -158,13 +148,9 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 }
                 CGFloat boxCenterX = (minX + maxX) * 0.5;
                 CGFloat boxCenterY = (minY + maxY) * 0.5;
-                CGFloat targetX = CGRectGetMidX(view.bounds) + offsetX;
-                CGFloat targetY = CGRectGetMidY(view.bounds) + offsetY;
-                CGFloat dx = targetX - boxCenterX;
-                CGFloat dy = targetY - boxCenterY;
+                CGFloat dx = CGRectGetMidX(view.bounds) - boxCenterX;
+                CGFloat dy = CGRectGetMidY(view.bounds) - boxCenterY;
                 if (isfinite(dx) && isfinite(dy) && (fabs(dx) > 0.5 || fabs(dy) > 0.5)) {
-                    // 平移应用到全部按钮（含第三行），保持 2×3 网格整体平移，
-                    // 展开时第三行滑入视野后与前两行仍对齐。
                     for (UIView *child in buttons) {
                         CGPoint center = child.center;
                         center.x += dx;
@@ -172,8 +158,8 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                         child.center = center;
                     }
                 }
-                os_log(TweakLog(), "CC5_NETWORK centered container=%{public}@ boxCenter=(%.1f,%.1f) dx=%.1f dy=%.1f scale=0.8",
-                       NSStringFromClass(view.class), boxCenterX, boxCenterY, dx, dy);
+                os_log(TweakLog(), "CC5_NETWORK anchored container=%{public}@ anchors=4 dx=%.1f dy=%.1f scale=0.8",
+                       NSStringFromClass(view.class), dx, dy);
             }
         }
     }
