@@ -334,8 +334,6 @@ static void CC5ConnectivityLayoutHook(id self, SEL cmd) {
         UIEdgeInsets inset = expanded ? UIEdgeInsetsZero : UIEdgeInsetsMake(-4.0, -9.0, 0.0, 0.0);
         BOOL insetChanged = !UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, inset);
         if (insetChanged) scroll.contentInset = inset;
-        if (!expanded && !CGPointEqualToPoint(scroll.contentOffset, CGPointZero))
-            scroll.contentOffset = CGPointZero;
         objc_setAssociatedObject(scroll, &CC5CollapsedStateKey, @(!expanded), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CC5ScheduleSnapshotFollowup(scroll);
         if (!expanded) {
