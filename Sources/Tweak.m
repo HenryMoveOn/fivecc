@@ -50,6 +50,13 @@ static id CC5PackingRuleInitHook(id self, SEL cmd, unsigned long long packFrom, 
 }
 
 static void (*CC5OriginalRefreshProviders)(id, SEL);
+static id (*CC5OriginalProviderInitRules)(id, SEL, id);
+static id CC5ProviderInitRulesHook(id self, SEL cmd, id rules) {
+    NSUInteger count = [rules respondsToSelector:@selector(count)] ? [rules count] : 0;
+    os_log(TweakLog(), "CC5_DIAG providerInitRules count=%lu", (unsigned long)count);
+    return CC5OriginalProviderInitRules(self, cmd, rules);
+}
+
 static void CC5RefreshProvidersHook(id self, SEL cmd) {
     os_log(TweakLog(), "CC5_DIAG refreshPositionProviders");
     CC5OriginalRefreshProviders(self, cmd);
@@ -74,9 +81,9 @@ static CGFloat CC5ItemSpacingHook(id self, SEL cmd) {
 static void CC5InstallLayoutDiagnostics(void);
 static id (*CC5OriginalControlCenterWindowInit)(id, SEL, id, id, id, long, id);
 static id CC5ControlCenterWindowInitHook(id self, SEL cmd, id scene, id root, id strategy, long role, id debugName) {
+    CC5InstallLayoutDiagnostics();
     id result = CC5OriginalControlCenterWindowInit(self, cmd, scene, root, strategy, role, debugName);
     os_log(TweakLog(), "CC5_DIAG controlCenterWindowInit");
-    CC5InstallLayoutDiagnostics();
     return result;
 }
 
@@ -124,6 +131,12 @@ static void CC5InstallLayoutDiagnostics(void) {
     Class provider = objc_getClass("CCUIControlCenterPositionProvider");
     Class rule = objc_getClass("CCUIControlCenterPositionProviderPackingRule");
     os_log(TweakLog(), "CC5_DIAG classes provider=%{public}s rule=%{public}s", provider ? "yes" : "no", rule ? "yes" : "no");
+    if (provider && !CC5OriginalProviderInitRules) {
+        SEL initRules = NSSelectorFromString(@"initWithPackingRules:");
+        Method method = class_getInstanceMethod(provider, initRules);
+        os_log(TweakLog(), "CC5_DIAG providerInitRulesMethod=%{public}s", method ? "yes" : "no");
+        if (method) MSHookMessageEx(provider, initRules, (IMP)CC5ProviderInitRulesHook, (IMP *)&CC5OriginalProviderInitRules);
+    }
     if (provider && !CC5OriginalRegenerateRects) {
         Method method = class_getInstanceMethod(provider, @selector(regenerateRectsWithOrderedIdentifiers:orderedSizes:));
         os_log(TweakLog(), "CC5_DIAG providerMethod=%{public}s", method ? "yes" : "no");
