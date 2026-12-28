@@ -4,6 +4,9 @@
 #import <os/log.h>
 #import <substrate.h>
 #import <objc/runtime.h>
+#import <math.h>
+#import <stdio.h>
+#import <string.h>
 
 static os_log_t TweakLog(void) {
     static os_log_t log;
@@ -96,6 +99,31 @@ static char CC5OriginalSubviewTransformKey;
 static char CC5CenteringScheduledKey;
 static char CC5ApplyingCenteringKey;
 static void CC5ScheduleParentCentering(UIView *button);
+static void CC5WriteNetworkSnapshot(UIView *container, NSArray<UIView *> *buttons, const char *phase) {
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"cc5-network-layout.txt"];
+    if (![path hasPrefix:@"/"]) return;
+    FILE *file = fopen(path.fileSystemRepresentation, "a");
+    if (!file) return;
+    fprintf(file, "phase=%s time=%.3f class=%s bounds={{%.2f,%.2f},{%.2f,%.2f}} frame={{%.2f,%.2f},{%.2f,%.2f}} offset={{%.2f,%.2f}} content={{%.2f,%.2f}} count=%lu\n",
+            phase, NSProcessInfo.processInfo.systemUptime, class_getName(container.class),
+            container.bounds.origin.x, container.bounds.origin.y, container.bounds.size.width, container.bounds.size.height,
+            container.frame.origin.x, container.frame.origin.y, container.frame.size.width, container.frame.size.height,
+            [container isKindOfClass:UIScrollView.class] ? ((UIScrollView *)container).contentOffset.x : 0.0,
+            [container isKindOfClass:UIScrollView.class] ? ((UIScrollView *)container).contentOffset.y : 0.0,
+            [container isKindOfClass:UIScrollView.class] ? ((UIScrollView *)container).contentSize.width : 0.0,
+            [container isKindOfClass:UIScrollView.class] ? ((UIScrollView *)container).contentSize.height : 0.0,
+            (unsigned long)buttons.count);
+    for (NSUInteger i = 0; i < buttons.count; i++) {
+        UIView *button = buttons[i];
+        fprintf(file, "  button[%lu] center={{%.2f,%.2f}} frame={{%.2f,%.2f},{%.2f,%.2f}} bounds={{%.2f,%.2f}} scale={{%.3f,%.3f}} hidden=%d alpha=%.2f\n",
+                (unsigned long)i, button.center.x, button.center.y, button.frame.origin.x, button.frame.origin.y,
+                button.frame.size.width, button.frame.size.height, button.bounds.size.width, button.bounds.size.height,
+                button.transform.a, button.transform.d, button.hidden, button.alpha);
+    }
+    fflush(file);
+    fclose(file);
+}
+
 
 // 网络模块的按钮（CCUILabeledRoundButton）的直接父视图是一个普通 UIScrollView，常驻 6 个
 // 按钮（第三行裁剪在可视区外），类名不含 Connectivity/Network 等字样；按容器内按钮数量与
@@ -153,6 +181,7 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 CGFloat boxCenterY = (minY + maxY) * 0.5;
                 CGFloat dx = CGRectGetMidX(view.bounds) - boxCenterX;
                 CGFloat dy = CGRectGetMidY(view.bounds) - boxCenterY;
+                CC5WriteNetworkSnapshot(view, buttons, "before-center");
                 if (isfinite(dx) && isfinite(dy) && (fabs(dx) > 0.5 || fabs(dy) > 0.5)) {
                     objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     for (UIView *child in buttons) {
@@ -163,6 +192,7 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                     }
                     objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
+                CC5WriteNetworkSnapshot(view, buttons, "after-center");
                 os_log(TweakLog(), "CC5_NETWORK anchored container=%{public}@ anchors=4 dx=%.1f dy=%.1f scale=0.8",
                        NSStringFromClass(view.class), dx, dy);
             }
@@ -252,7 +282,20 @@ static void CC5ButtonSetCenterHook(id self, SEL cmd, CGPoint center) {
     CC5OriginalButtonSetCenter(self, cmd, center);
     UIView *button = (UIView *)self;
     UIView *parent = button.superview;
-    if (parent && !objc_getAssociatedObject(parent, &CC5ApplyingCenteringKey)) CC5ScheduleParentCentering(button);
+    if (parent && !objc_getAssociatedObject(parent, &CC5ApplyingCenteringKey)) {
+        Class labeledButtonClass = objc_getClass("CCUILabeledRoundButton");
+        if (labeledButtonClass && [button isKindOfClass:labeledButtonClass]) {
+            NSMutableArray<UIView *> *siblings = [NSMutableArray array];
+            for (UIView *child in parent.subviews) if ([child isKindOfClass:labeledButtonClass]) [siblings addObject:child];
+            static CFTimeInterval lastCapture;
+            CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            if (siblings.count >= 4 && now - lastCapture > 0.08) {
+                lastCapture = now;
+                CC5WriteNetworkSnapshot(parent, siblings, "system-setCenter");
+            }
+        }
+        CC5ScheduleParentCentering(button);
+    }
 }
 
 static void CC5ScheduleParentCentering(UIView *button) {
