@@ -231,15 +231,32 @@ static id CC5ControlCenterWindowInitHook(id self, SEL cmd, id scene, id root, id
     return result;
 }
 
-static void (*CC5OriginalUpdateModules)(id, SEL);
-static void CC5UpdateModulesHook(id self, SEL cmd) {
-    os_log(TweakLog(), "CC5_HIT updateModules class=%{public}s", object_getClassName(self));
-    CC5OriginalUpdateModules(self, cmd);
-    UIView *root = [self viewIfLoaded];
-    if (root) CC5CenterNetworkSubviews(root, 0);
+static char CC5LayoutGenerationKey;
+static void CC5ScheduleSettledCentering(id controller) {
+    UIView *root = [controller viewIfLoaded];
+    if (!root) return;
+    CC5CenterNetworkSubviews(root, 0);
+    NSUInteger generation = [objc_getAssociatedObject(controller, &CC5LayoutGenerationKey) unsignedIntegerValue] + 1;
+    objc_setAssociatedObject(controller, &CC5LayoutGenerationKey, @(generation), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak id weakController = controller;
+    const NSTimeInterval delays[] = {0.08, 0.22, 0.45};
+    for (NSUInteger index = 0; index < 3; index++) {
+        NSTimeInterval delay = delays[index];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            id target = weakController;
+            if (!target || [objc_getAssociatedObject(target, &CC5LayoutGenerationKey) unsignedIntegerValue] != generation) return;
+            UIView *settledRoot = [target viewIfLoaded];
+            if (settledRoot) CC5CenterNetworkSubviews(settledRoot, 0);
+        });
+    }
 }
 
-static char CC5LayoutGenerationKey;
+static void (*CC5OriginalUpdateModules)(id, SEL);
+static void CC5UpdateModulesHook(id self, SEL cmd) {
+    CC5OriginalUpdateModules(self, cmd);
+    CC5ScheduleSettledCentering(self);
+}
+
 static void (*CC5OriginalCollectionLayout)(id, SEL);
 static void CC5CollectionLayoutHook(id self, SEL cmd) {
     CC5OriginalCollectionLayout(self, cmd);
@@ -253,20 +270,7 @@ static void CC5CollectionLayoutHook(id self, SEL cmd) {
             os_log(TweakLog(), "CC5_VIEWTRACE controller=%{public}s root=%{public}@", object_getClassName(self), NSStringFromClass(root.class));
             CC5TraceNetwork(root, 0, NO, &budget);
         }
-        CC5CenterNetworkSubviews(root, 0);
-        NSUInteger generation = [objc_getAssociatedObject(self, &CC5LayoutGenerationKey) unsignedIntegerValue] + 1;
-        objc_setAssociatedObject(self, &CC5LayoutGenerationKey, @(generation), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        __weak id weakSelf = self;
-        const NSTimeInterval delays[] = {0.08, 0.22};
-        for (NSUInteger index = 0; index < 2; index++) {
-            NSTimeInterval delay = delays[index];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                id controller = weakSelf;
-                if (!controller || [objc_getAssociatedObject(controller, &CC5LayoutGenerationKey) unsignedIntegerValue] != generation) return;
-                UIView *settledRoot = [controller viewIfLoaded];
-                if (settledRoot) CC5CenterNetworkSubviews(settledRoot, 0);
-            });
-        }
+        CC5ScheduleSettledCentering(self);
     }
 }
 static void CC5InstallLayoutDiagnostics(void) {
