@@ -45,6 +45,7 @@ typedef struct { unsigned long long width, height; } CC5ModuleLayoutSize;
 static id (*CC5OriginalPackingRuleInit)(id, SEL, unsigned long long, unsigned long long, CC5ModuleLayoutSize);
 static id CC5PackingRuleInitHook(id self, SEL cmd, unsigned long long packFrom, unsigned long long packingOrder, CC5ModuleLayoutSize sizeLimit) {
     os_log(TweakLog(), "CC5_DIAG packingRule packFrom=%llu order=%llu size=%llux%llu", packFrom, packingOrder, sizeLimit.width, sizeLimit.height);
+    if (sizeLimit.width == 4) sizeLimit.width = 5;
     return CC5OriginalPackingRuleInit(self, cmd, packFrom, packingOrder, sizeLimit);
 }
 
