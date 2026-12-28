@@ -100,48 +100,68 @@ static void CC5TraceNetwork(UIView *view, NSUInteger depth, BOOL inNetwork, NSUI
 static char CC5OriginalSubviewTransformKey;
 static char CC5CenteringScheduledKey;
 static char CC5ApplyingCenteringKey;
+static const BOOL CC5LayoutFileDiagnosticsEnabled = YES;
 static void CC5ScheduleParentCentering(UIView *button);
 static void CC5WriteNetworkSnapshot(UIView *container, NSArray<UIView *> *buttons, const char *phase) {
+    if (!CC5LayoutFileDiagnosticsEnabled || !container) return;
     const char *path = "/private/var/tmp/cc5-network-hierarchy.txt";
     FILE *file = fopen(path, "a");
     if (!file) {
         os_log_error(TweakLog(), "CC5_SNAPSHOT open failed errno=%d", errno);
         return;
     }
-    if (fseek(file, 0, SEEK_END) != 0 || ftell(file) > 128 * 1024) {
+    if (fseek(file, 0, SEEK_END) != 0 || ftell(file) >= 128 * 1024) {
         fclose(file);
         return;
     }
-    fprintf(file, "phase=%s time=%.3f class=%s bounds={{%.2f,%.2f},{%.2f,%.2f}} frame={{%.2f,%.2f},{%.2f,%.2f}} offset={{%.2f,%.2f}} content={{%.2f,%.2f}} count=%lu\n",
-            phase, NSProcessInfo.processInfo.systemUptime, class_getName(container.class),
-            container.bounds.origin.x, container.bounds.origin.y, container.bounds.size.width, container.bounds.size.height,
-            container.frame.origin.x, container.frame.origin.y, container.frame.size.width, container.frame.size.height,
-            [container isKindOfClass:UIScrollView.class] ? ((UIScrollView *)container).contentOffset.x : 0.0,
-            [container isKindOfClass:UIScrollView.class] ? ((UIScrollView *)container).contentOffset.y : 0.0,
-            [container isKindOfClass:UIScrollView.class] ? ((UIScrollView *)container).contentSize.width : 0.0,
-            [container isKindOfClass:UIScrollView.class] ? ((UIScrollView *)container).contentSize.height : 0.0,
-            (unsigned long)buttons.count);
-    for (NSUInteger i = 0; i < buttons.count; i++) {
-        UIView *button = buttons[i];
-        fprintf(file, "  button[%lu] center={{%.2f,%.2f}} frame={{%.2f,%.2f},{%.2f,%.2f}} bounds={{%.2f,%.2f}} scale={{%.3f,%.3f}} hidden=%d alpha=%.2f\n",
-                (unsigned long)i, button.center.x, button.center.y, button.frame.origin.x, button.frame.origin.y,
-                button.frame.size.width, button.frame.size.height, button.bounds.size.width, button.bounds.size.height,
-                button.transform.a, button.transform.d, button.hidden, button.alpha);
-        UIView *node = button;
-        NSUInteger level = 0;
-        while (node && level < 12) {
-            CGRect inWindow = node.window ? [node convertRect:node.bounds toView:node.window] : CGRectZero;
-            fprintf(file, "    ancestor[%lu] class=%s frame={{%.2f,%.2f},{%.2f,%.2f}} bounds={{%.2f,%.2f},{%.2f,%.2f}} clip=%d hidden=%d windowRect={{%.2f,%.2f},{%.2f,%.2f}}\n",
-                    (unsigned long)level, class_getName(node.class), node.frame.origin.x, node.frame.origin.y,
-                    node.frame.size.width, node.frame.size.height, node.bounds.origin.x, node.bounds.origin.y,
-                    node.bounds.size.width, node.bounds.size.height, node.clipsToBounds, node.hidden,
-                    inWindow.origin.x, inWindow.origin.y, inWindow.size.width, inWindow.size.height);
-            node = node.superview;
-            level++;
+    UIInterfaceOrientation orientation = container.window.windowScene.interfaceOrientation;
+    BOOL expanded = NO;
+    UIResponder *responder = container;
+    for (NSUInteger level = 0; responder && level < 16; level++, responder = responder.nextResponder) {
+        if ([responder isKindOfClass:UIViewController.class]) {
+            SEL expandedSEL = NSSelectorFromString(@"isExpanded");
+            if ([responder respondsToSelector:expandedSEL]) {
+                BOOL (*sendBool)(id, SEL) = (BOOL (*)(id, SEL))objc_msgSend;
+                expanded = sendBool(responder, expandedSEL);
+                break;
+            }
         }
     }
-    fflush(file);
-    fclose(file);
+    if (fseek(file, 0, SEEK_END) != 0 || ftell(file) >= 128 * 1024) {
+        fclose(file);
+        return;
+    }
+    char snapshot[4096];
+    size_t snapshotStart = (size_t)ftell(file);
+    int written = snprintf(snapshot, sizeof(snapshot), "phase=%s time=%.6f orientation=%ld expanded=%d class=%s frame={{%.2f,%.2f},{%.2f,%.2f}} bounds={{%.2f,%.2f},{%.2f,%.2f}} count=%lu\n",
+            phase, NSProcessInfo.processInfo.systemUptime, (long)orientation, expanded, class_getName(container.class),
+            container.frame.origin.x, container.frame.origin.y, container.frame.size.width, container.frame.size.height,
+            container.bounds.origin.x, container.bounds.origin.y, container.bounds.size.width, container.bounds.size.height,
+            (unsigned long)buttons.count);
+    if (written < 0 || (size_t)written >= sizeof(snapshot)) { fclose(file); return; }
+    size_t used = (size_t)written;
+    if ([container isKindOfClass:UIScrollView.class]) {
+        UIScrollView *scroll = (UIScrollView *)container;
+        UIEdgeInsets inset = scroll.contentInset;
+        written = snprintf(snapshot + used, sizeof(snapshot) - used, "  scroll content={{%.2f,%.2f}} offset={{%.2f,%.2f}} inset={{%.2f,%.2f,%.2f,%.2f}}\n",
+                scroll.contentSize.width, scroll.contentSize.height, scroll.contentOffset.x, scroll.contentOffset.y,
+                inset.top, inset.left, inset.bottom, inset.right);
+        if (written < 0 || (size_t)written >= sizeof(snapshot) - used) { fclose(file); return; }
+        used += (size_t)written;
+    }
+    for (NSUInteger i = 0; i < buttons.count; i++) {
+        UIView *button = buttons[i];
+        written = snprintf(snapshot + used, sizeof(snapshot) - used, "  button[%lu] center={{%.2f,%.2f}} frame={{%.2f,%.2f},{%.2f,%.2f}} transform={{%.4f,%.4f,%.4f,%.4f,%.2f,%.2f}}\n",
+                (unsigned long)i, button.center.x, button.center.y, button.frame.origin.x, button.frame.origin.y,
+                button.frame.size.width, button.frame.size.height, button.transform.a, button.transform.b,
+                button.transform.c, button.transform.d, button.transform.tx, button.transform.ty);
+        if (written < 0 || (size_t)written >= sizeof(snapshot) - used) { fclose(file); return; }
+        used += (size_t)written;
+    }
+    if (snapshotStart + used > 128 * 1024) { fclose(file); return; }
+    if (fwrite(snapshot, 1, used, file) != used) {
+        os_log_error(TweakLog(), "CC5_SNAPSHOT write failed errno=%d", errno);
+    }
 }
 
 
@@ -305,6 +325,10 @@ static void CC5ConnectivityLayoutHook(id self, SEL cmd) {
     for (UIView *child in root.subviews) {
         if (![child isKindOfClass:UIScrollView.class]) continue;
         UIScrollView *scroll = (UIScrollView *)child;
+        NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+        Class labeledButtonClass = objc_getClass("CCUILabeledRoundButton");
+        if (labeledButtonClass) for (UIView *item in scroll.subviews) if ([item isKindOfClass:labeledButtonClass]) [buttons addObject:item];
+        CC5WriteNetworkSnapshot(scroll, buttons, "connectivity-viewWillLayoutSubviews");
         UIEdgeInsets inset = expanded ? UIEdgeInsetsZero : UIEdgeInsetsMake(-4.0, -9.0, 0.0, 0.0);
         if (!UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, inset)) scroll.contentInset = inset;
     }
@@ -333,7 +357,7 @@ static void CC5ButtonSetCenterHook(id self, SEL cmd, CGPoint center) {
             CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
             if (siblings.count >= 4 && now - lastCapture > 0.08) {
                 lastCapture = now;
-                CC5WriteNetworkSnapshot(parent, siblings, "system-setCenter");
+                CC5WriteNetworkSnapshot(parent, siblings, "setCenter");
             }
         }
     }
@@ -372,9 +396,22 @@ static void CC5ScheduleSettledCentering(id controller) {
     }
 }
 
+static void CC5SnapshotNetworkViews(UIView *view, NSUInteger depth, const char *phase) {
+    if (!view || depth > 24) return;
+    Class labeledButtonClass = objc_getClass("CCUILabeledRoundButton");
+    if ([view isKindOfClass:UIScrollView.class] && labeledButtonClass) {
+        NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+        for (UIView *child in view.subviews) if ([child isKindOfClass:labeledButtonClass]) [buttons addObject:child];
+        if (buttons.count >= 4) CC5WriteNetworkSnapshot(view, buttons, phase);
+    }
+    for (UIView *child in view.subviews) CC5SnapshotNetworkViews(child, depth + 1, phase);
+}
+
 static void (*CC5OriginalUpdateModules)(id, SEL);
 static void CC5UpdateModulesHook(id self, SEL cmd) {
     CC5OriginalUpdateModules(self, cmd);
+    UIView *root = [self viewIfLoaded];
+    if (root) CC5SnapshotNetworkViews(root, 0, "_updateModuleLayout");
     CC5ScheduleSettledCentering(self);
 }
 
@@ -383,6 +420,7 @@ static void CC5CollectionLayoutHook(id self, SEL cmd) {
     CC5OriginalCollectionLayout(self, cmd);
     UIView *root = [self viewIfLoaded];
     if (root) {
+        CC5SnapshotNetworkViews(root, 0, "collection-viewDidLayoutSubviews");
         static CFTimeInterval lastTrace;
         CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
         if (now - lastTrace > 1.0) {
