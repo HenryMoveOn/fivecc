@@ -266,10 +266,12 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 for (NSUInteger i = 0; i < 4; i++) {
                     UIView *child = anchors[i];
                     CGRect frame = child.frame;
-                    CGFloat x = (i & 1) ? 77.0 : 17.0;
-                    CGFloat y = (i & 2) ? 77.0 : 17.0;
-                    child.center = CGPointMake(x + CGRectGetWidth(frame) * 0.5,
-                                               y + CGRectGetHeight(frame) * 0.5);
+                    CGFloat targetX = (i & 1) ? 77.0 : 17.0;
+                    CGFloat targetY = (i & 2) ? 77.0 : 17.0;
+                    if (fabs(CGRectGetMinX(frame) - targetX) > 0.5 || fabs(CGRectGetMinY(frame) - targetY) > 0.5) {
+                        child.center = CGPointMake(targetX + CGRectGetWidth(frame) * 0.5,
+                                                   targetY + CGRectGetHeight(frame) * 0.5);
+                    }
                 }
                 objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
@@ -319,7 +321,9 @@ static void CC5ConnectivityLayoutHook(id self, SEL cmd) {
         BOOL insetChanged = !UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, inset);
         if (insetChanged) scroll.contentInset = inset;
         CC5ScheduleSnapshotFollowup(scroll);
-        if (!expanded && buttons.count == 4) {
+        NSUInteger visibleButtonCount = 0;
+        for (UIView *button in buttons) if (!button.hidden && button.alpha > 0.01) visibleButtonCount++;
+        if (!expanded && visibleButtonCount == 4) {
             __weak UIScrollView *weakScroll = scroll;
             dispatch_async(dispatch_get_main_queue(), ^{
                 UIScrollView *target = weakScroll;
