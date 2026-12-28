@@ -96,7 +96,9 @@ static char CC5OriginalSubviewTransformKey;
 
 // 网络模块的按钮（CCUILabeledRoundButton）的直接父视图是一个普通 UIScrollView，常驻 6 个
 // 按钮（第三行裁剪在可视区外），类名不含 Connectivity/Network 等字样；按容器内按钮数量与
-// 一致尺寸识别，逐个围绕自身中心缩放到 80%，再按可见按钮（2×2）的包围盒整体平移到容器中心。
+// 一致尺寸识别。缩放用 transform（只缩放），居中直接改 center：只统计中心真正落在容器可视区
+// 内的按钮（第三行中心始终在可视区下方，不会被算入），且要求恰好 4 个构成规则 2×2 网格才居中，
+// 动画中间态跳过，避免展开/收起时误平移。
 static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
     if (depth > 30) return;
     Class labeledButtonClass = objc_getClass("CCUILabeledRoundButton");
@@ -116,39 +118,63 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
         }
         BOOL uniform = buttons.count >= 4 && minWidth > 0.0 && maxWidth / minWidth < 1.25 && maxHeight / minHeight < 1.25;
         if (uniform && view.bounds.size.width > 0.0 && view.bounds.size.height > 0.0) {
-            // 可见按钮（中心落在容器可视区内的，即 2×2 四个主按钮）的包围盒中心。
-            CGFloat minX = CGFLOAT_MAX, maxX = -CGFLOAT_MAX;
-            CGFloat minY = CGFLOAT_MAX, maxY = -CGFLOAT_MAX;
-            NSUInteger visible = 0;
-            for (UIView *child in buttons) {
-                CGPoint center = child.center;
-                if (CGRectContainsPoint(view.bounds, center)) {
-                    minX = MIN(minX, center.x);
-                    maxX = MAX(maxX, center.x);
-                    minY = MIN(minY, center.y);
-                    maxY = MAX(maxY, center.y);
-                    visible++;
-                }
-            }
-            CGFloat dx = 0.0, dy = 0.0;
-            if (visible >= 4) {
-                dx = CGRectGetMidX(view.bounds) - (minX + maxX) * 0.5;
-                dy = CGRectGetMidY(view.bounds) - (minY + maxY) * 0.5;
-            }
+            // 1. 缩放：只缩放（幂等，基于保存的原始 transform）。
             for (UIView *child in buttons) {
                 NSValue *saved = objc_getAssociatedObject(child, &CC5OriginalSubviewTransformKey);
                 if (!saved) {
                     saved = [NSValue valueWithCGAffineTransform:child.transform];
                     objc_setAssociatedObject(child, &CC5OriginalSubviewTransformKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
-                CGAffineTransform transform = CGAffineTransformScale(saved.CGAffineTransformValue, 0.8, 0.8);
-                if (fabs(dx) > 0.5 || fabs(dy) > 0.5) transform = CGAffineTransformTranslate(transform, dx, dy);
-                if (!CGAffineTransformEqualToTransform(child.transform, transform)) child.transform = transform;
+                CGAffineTransform scaled = CGAffineTransformScale(saved.CGAffineTransformValue, 0.8, 0.8);
+                if (!CGAffineTransformEqualToTransform(child.transform, scaled)) child.transform = scaled;
             }
-            os_log(TweakLog(), "CC5_NETWORK scaledCentered container=%{public}@ bounds=%{public}@ buttons=%lu visible=%lu boxCenter=(%.1f,%.1f) dx=%.1f dy=%.1f scale=0.8",
-                   NSStringFromClass(view.class), NSStringFromCGRect(view.bounds),
-                   (unsigned long)buttons.count, (unsigned long)visible,
-                   visible >= 4 ? (minX + maxX) * 0.5 : 0.0, visible >= 4 ? (minY + maxY) * 0.5 : 0.0, dx, dy);
+            // 2. 居中：把按钮中心从 content 坐标换算到可视区坐标（减 contentOffset）判断可见，
+            //    恰好 4 个可见（2×2 收起态）才居中；动画中间态（5 个）与展开态（6 个）跳过。
+            CGFloat offsetX = 0.0, offsetY = 0.0;
+            if ([view isKindOfClass:UIScrollView.class]) {
+                UIScrollView *scroll = (UIScrollView *)view;
+                offsetX = scroll.contentOffset.x;
+                offsetY = scroll.contentOffset.y;
+            }
+            NSMutableArray<UIView *> *visible = [NSMutableArray array];
+            NSMutableString *detail = [NSMutableString string];
+            for (UIView *child in buttons) {
+                CGPoint c = child.center;
+                BOOL inBounds = CGRectContainsPoint(view.bounds, CGPointMake(c.x - offsetX, c.y - offsetY));
+                if (inBounds) [visible addObject:child];
+                [detail appendFormat:@" (%.0f,%.0f)%d", c.x, c.y, inBounds ? 1 : 0];
+            }
+            os_log(TweakLog(), "CC5_NETWORK diag bounds=%{public}@ offset=(%.0f,%.0f) visible=%lu centers=[%{public}@]",
+                   NSStringFromCGRect(view.bounds), offsetX, offsetY, (unsigned long)visible.count, detail);
+            if (visible.count == 4) {
+                CGFloat minX = CGFLOAT_MAX, maxX = -CGFLOAT_MAX;
+                CGFloat minY = CGFLOAT_MAX, maxY = -CGFLOAT_MAX;
+                for (UIView *child in visible) {
+                    CGRect frame = child.frame;
+                    minX = MIN(minX, CGRectGetMinX(frame));
+                    maxX = MAX(maxX, CGRectGetMaxX(frame));
+                    minY = MIN(minY, CGRectGetMinY(frame));
+                    maxY = MAX(maxY, CGRectGetMaxY(frame));
+                }
+                CGFloat boxCenterX = (minX + maxX) * 0.5;
+                CGFloat boxCenterY = (minY + maxY) * 0.5;
+                CGFloat targetX = CGRectGetMidX(view.bounds) + offsetX;
+                CGFloat targetY = CGRectGetMidY(view.bounds) + offsetY;
+                CGFloat dx = targetX - boxCenterX;
+                CGFloat dy = targetY - boxCenterY;
+                if (isfinite(dx) && isfinite(dy) && (fabs(dx) > 0.5 || fabs(dy) > 0.5)) {
+                    // 平移应用到全部按钮（含第三行），保持 2×3 网格整体平移，
+                    // 展开时第三行滑入视野后与前两行仍对齐。
+                    for (UIView *child in buttons) {
+                        CGPoint center = child.center;
+                        center.x += dx;
+                        center.y += dy;
+                        child.center = center;
+                    }
+                }
+                os_log(TweakLog(), "CC5_NETWORK centered container=%{public}@ boxCenter=(%.1f,%.1f) dx=%.1f dy=%.1f scale=0.8",
+                       NSStringFromClass(view.class), boxCenterX, boxCenterY, dx, dy);
+            }
         }
     }
     for (UIView *child in view.subviews) CC5CenterNetworkSubviews(child, depth + 1);
