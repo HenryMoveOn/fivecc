@@ -94,6 +94,7 @@ static void CC5TraceNetwork(UIView *view, NSUInteger depth, BOOL inNetwork, NSUI
 
 static char CC5OriginalSubviewTransformKey;
 static char CC5CenteringScheduledKey;
+static char CC5ApplyingCenteringKey;
 static void CC5ScheduleParentCentering(UIView *button);
 
 // 网络模块的按钮（CCUILabeledRoundButton）的直接父视图是一个普通 UIScrollView，常驻 6 个
@@ -153,17 +154,43 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 CGFloat dx = CGRectGetMidX(view.bounds) - boxCenterX;
                 CGFloat dy = CGRectGetMidY(view.bounds) - boxCenterY;
                 if (isfinite(dx) && isfinite(dy) && (fabs(dx) > 0.5 || fabs(dy) > 0.5)) {
+                    objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     for (UIView *child in buttons) {
                         CGPoint center = child.center;
                         center.x += dx;
                         center.y += dy;
                         child.center = center;
                     }
+                    objc_setAssociatedObject(view, &CC5ApplyingCenteringKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
                 os_log(TweakLog(), "CC5_NETWORK anchored container=%{public}@ anchors=4 dx=%.1f dy=%.1f scale=0.8",
                        NSStringFromClass(view.class), dx, dy);
             }
-            for (UIView *child in buttons) CC5ScheduleParentCentering(child);
+            // 仅复核中心确有变化时安排一次，避免稳定布局下无限自调度。
+            if (buttons.count == 4) {
+                BOOL needsCentering = NO;
+                NSMutableArray<UIView *> *visible = [NSMutableArray array];
+                for (UIView *child in buttons) {
+                    CGPoint center = child.center;
+                    if (center.x >= CGRectGetMinX(view.bounds) && center.x <= CGRectGetMaxX(view.bounds) &&
+                        center.y >= CGRectGetMinY(view.bounds) && center.y <= CGRectGetMaxY(view.bounds)) {
+                        [visible addObject:child];
+                    }
+                }
+                if (visible.count == 4) {
+                    CGFloat minX = CGFLOAT_MAX, maxX = -CGFLOAT_MAX;
+                    CGFloat minY = CGFLOAT_MAX, maxY = -CGFLOAT_MAX;
+                    for (UIView *child in visible) {
+                        minX = MIN(minX, CGRectGetMinX(child.frame));
+                        maxX = MAX(maxX, CGRectGetMaxX(child.frame));
+                        minY = MIN(minY, CGRectGetMinY(child.frame));
+                        maxY = MAX(maxY, CGRectGetMaxY(child.frame));
+                    }
+                    needsCentering = fabs(CGRectGetMidX(view.bounds) - (minX + maxX) * 0.5) > 0.5 ||
+                                          fabs(CGRectGetMidY(view.bounds) - (minY + maxY) * 0.5) > 0.5;
+                }
+                if (needsCentering) for (UIView *child in buttons) CC5ScheduleParentCentering(child);
+            }
         }
     }
     for (UIView *child in view.subviews) CC5CenterNetworkSubviews(child, depth + 1);
@@ -223,7 +250,9 @@ static id CC5ControlCenterWindowInitHook(id self, SEL cmd, id scene, id root, id
 static void (*CC5OriginalButtonSetCenter)(id, SEL, CGPoint);
 static void CC5ButtonSetCenterHook(id self, SEL cmd, CGPoint center) {
     CC5OriginalButtonSetCenter(self, cmd, center);
-    CC5ScheduleParentCentering((UIView *)self);
+    UIView *button = (UIView *)self;
+    UIView *parent = button.superview;
+    if (parent && !objc_getAssociatedObject(parent, &CC5ApplyingCenteringKey)) CC5ScheduleParentCentering(button);
 }
 
 static void CC5ScheduleParentCentering(UIView *button) {
