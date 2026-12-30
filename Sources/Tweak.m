@@ -268,8 +268,10 @@ static void CC5CenterNetworkSubviews(UIView *view, NSUInteger depth) {
                 for (NSUInteger i = 0; i < 4; i++) {
                     UIView *child = anchors[i];
                     CGRect frame = child.frame;
-                    CGFloat targetX = (i & 1) ? 77.0 : 17.0;
-                    CGFloat targetY = (i & 2) ? 77.0 : 17.0;
+                    CGFloat horizontalAdjustment = (view.bounds.size.width - 136.0) * 0.25;
+                    CGFloat targetX = ((i & 1) ? 77.0 : 17.0) + horizontalAdjustment;
+                    CGFloat verticalAdjustment = fabs(view.bounds.size.width - 136.0) > 0.5 ? -2.0 : 0.0;
+                    CGFloat targetY = ((i & 2) ? 77.0 : 17.0) + verticalAdjustment;
                     if (fabs(CGRectGetMinX(frame) - targetX) > 0.5 || fabs(CGRectGetMinY(frame) - targetY) > 0.5) {
                         child.center = CGPointMake(targetX + CGRectGetWidth(frame) * 0.5,
                                                    targetY + CGRectGetHeight(frame) * 0.5);

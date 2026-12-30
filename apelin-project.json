@@ -103,7 +103,7 @@
   "package": {
     "id": "com.qweasdhxy.fivecc",
     "name": "控制中心5列",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "控制中心五列布局，模块缩放为 80%。",
     "icon": "https://owngoal-dev.github.io/Apelin/icons/wiki.qaq.apelin.dev.tweak.png",
     "author": "qweasdhxy",
@@ -123,5 +123,7 @@
         "com.apple.springboard"
       ]
     }
-  }
+  },
+  "displayName": "fivecc",
+  "autoName": false
 }
